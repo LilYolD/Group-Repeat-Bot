@@ -3,6 +3,7 @@ import asyncio
 import html
 import logging
 import os
+import signal
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -44,6 +45,7 @@ bot = Bot(
     BOT_TOKEN,
     default=DefaultBotProperties(parse_mode=ParseMode.HTML)
 )
+
 dp = Dispatcher()
 
 BTN_ADD = "➕ Добавить публикацию"
@@ -1021,7 +1023,6 @@ async def publish_one(row):
     chat_id = row["chat_id"]
     owner_id = row["owner_id"]
 
-    # 1. Отправляем новое сообщение.
     new_message_id = await send_publication(row)
 
     log.info(
@@ -1031,7 +1032,6 @@ async def publish_one(row):
         new_message_id
     )
 
-    # 2. Сначала сохраняем новый ID и следующее время в базе.
     next_run = utc_now() + timedelta(
         minutes=int(row["interval_minutes"])
     )
@@ -1062,7 +1062,6 @@ async def publish_one(row):
         new_message_id
     )
 
-    # 3. Удаляем именно предыдущее сообщение этого расписания.
     old_message_id = row["last_message_id"]
 
     if not old_message_id:
@@ -1161,8 +1160,6 @@ async def scheduler():
                         row["id"]
                     )
 
-                    # Если отправка не удалась, старое сообщение
-                    # не удаляем и повторяем попытку через минуту.
                     with db_connect() as conn:
                         conn.execute(
                             """
@@ -1217,26 +1214,125 @@ async def start_http_server():
     return runner
 
 
+async def wait_or_shutdown(shutdown_event, seconds):
+    try:
+        await asyncio.wait_for(
+            shutdown_event.wait(),
+            timeout=seconds
+        )
+    except asyncio.TimeoutError:
+        pass
+
+
+async def polling_supervisor(shutdown_event):
+    while not shutdown_event.is_set():
+        try:
+            log.info("Запуск Telegram Polling")
+
+            await dp.start_polling(
+                bot,
+                handle_signals=False,
+                close_bot_session=False
+            )
+
+            if not shutdown_event.is_set():
+                log.warning(
+                    "Telegram Polling неожиданно завершился. "
+                    "Повторный запуск через 5 секунд."
+                )
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            log.exception(
+                "Ошибка Telegram Polling. "
+                "Повторный запуск через 10 секунд."
+            )
+            await wait_or_shutdown(shutdown_event, 10)
+            continue
+
+        if not shutdown_event.is_set():
+            await wait_or_shutdown(shutdown_event, 5)
+
+
+async def scheduler_supervisor(shutdown_event):
+    while not shutdown_event.is_set():
+        try:
+            log.info("Запуск планировщика публикаций")
+            await scheduler()
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            log.exception(
+                "Планировщик неожиданно завершился. "
+                "Повторный запуск через 5 секунд."
+            )
+
+        if not shutdown_event.is_set():
+            await wait_or_shutdown(shutdown_event, 5)
+
+
 async def main():
     init_db()
 
-    http_runner = await start_http_server()
-    scheduler_task = asyncio.create_task(scheduler())
+    loop = asyncio.get_running_loop()
+    shutdown_event = asyncio.Event()
 
     try:
-        log.info("Bot polling started")
-        await dp.start_polling(bot)
+        loop.add_signal_handler(
+            signal.SIGTERM,
+            shutdown_event.set
+        )
+        loop.add_signal_handler(
+            signal.SIGINT,
+            shutdown_event.set
+        )
+    except (NotImplementedError, RuntimeError):
+        log.warning(
+            "Обработчики системных сигналов недоступны."
+        )
+
+    http_runner = await start_http_server()
+
+    polling_task = asyncio.create_task(
+        polling_supervisor(shutdown_event),
+        name="telegram-polling-supervisor"
+    )
+
+    scheduler_task = asyncio.create_task(
+        scheduler_supervisor(shutdown_event),
+        name="publication-scheduler-supervisor"
+    )
+
+    log.info(
+        "БОТ ЗАПУЩЕН: HTTP, Telegram Polling и планировщик активны."
+    )
+
+    try:
+        await shutdown_event.wait()
 
     finally:
+        log.warning(
+            "Получен сигнал остановки. Завершаем фоновые задачи."
+        )
+
+        polling_task.cancel()
         scheduler_task.cancel()
 
-        try:
-            await scheduler_task
-        except asyncio.CancelledError:
-            pass
+        await asyncio.gather(
+            polling_task,
+            scheduler_task,
+            return_exceptions=True
+        )
 
         await http_runner.cleanup()
+
         await bot.session.close()
+
+        log.info("Все задачи корректно остановлены.")
 
 
 if __name__ == "__main__":
