@@ -4,51 +4,67 @@ import logging
 import os
 import sqlite3
 import time
+
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from aiohttp import web
+from dotenv import load_dotenv
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandObject
-from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     Message,
     CallbackQuery,
     InlineKeyboardMarkup,
     InlineKeyboardButton
 )
-from dotenv import load_dotenv
+
+# =====================================
+# НАСТРОЙКИ
+# =====================================
 
 load_dotenv()
 
-TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DB_PATH = os.getenv("DB_PATH", "bot_data.sqlite3")
 TIMEZONE = os.getenv("TIMEZONE", "Europe/Kyiv")
+PORT = int(os.getenv("PORT", "10000"))
 
-if not TOKEN:
-    raise RuntimeError("Укажите BOT_TOKEN в файле .env")
+if not BOT_TOKEN:
+    raise RuntimeError("Не указан BOT_TOKEN в Environment Variables")
 
-logging.basicConfig(level=logging.INFO)
-log = logging.getLogger("moderator-bot")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
 
-bot = Bot(TOKEN)
+log = logging.getLogger("bot-moderator")
+
+bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
+
 tz = ZoneInfo(TIMEZONE)
 
 
-# ---------------- DATABASE ----------------
+# =====================================
+# БАЗА ДАННЫХ
+# =====================================
 
-def db():
-    conn = sqlite3.connect(DB_PATH)
+def connect_db():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db():
-    with db() as conn:
+    with connect_db() as conn:
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
-                id INTEGER PRIMARY KEY CHECK(id=1),
+                id INTEGER PRIMARY KEY,
                 chat_id INTEGER NOT NULL,
                 chat_title TEXT
             )
@@ -60,140 +76,231 @@ def init_db():
                 text TEXT NOT NULL,
                 interval_minutes INTEGER NOT NULL,
                 next_run REAL NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1
+                enabled INTEGER DEFAULT 1
             )
         """)
 
 
-def get_target():
-    with db() as conn:
+def get_group():
+    with connect_db() as conn:
         return conn.execute(
             "SELECT * FROM settings WHERE id=1"
         ).fetchone()
 
 
-def set_target(chat_id, title):
-    with db() as conn:
+def get_schedule(schedule_id):
+    with connect_db() as conn:
+        return conn.execute(
+            "SELECT * FROM schedules WHERE id=?",
+            (schedule_id,)
+        ).fetchone()
+
+
+def save_group(chat_id, title):
+    with connect_db() as conn:
         conn.execute("""
             INSERT INTO settings(id, chat_id, chat_title)
             VALUES(1, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-            chat_id=excluded.chat_id,
-            chat_title=excluded.chat_title
+                chat_id=excluded.chat_id,
+                chat_title=excluded.chat_title
         """, (chat_id, title))
 
 
-# ---------------- ACCESS ----------------
+# =====================================
+# СОСТОЯНИЯ
+# =====================================
 
-async def is_group_admin(user_id):
-    target = get_target()
+class AddMessage(StatesGroup):
+    waiting_text = State()
+    waiting_interval = State()
 
-    if not target:
+
+class EditMessage(StatesGroup):
+    waiting_text = State()
+    waiting_interval = State()
+
+
+# =====================================
+# ПРОВЕРКА АДМИНИСТРАТОРА
+# =====================================
+
+async def is_admin(user_id):
+
+    group = get_group()
+
+    if not group:
         return False
 
     try:
         member = await bot.get_chat_member(
-            target["chat_id"], user_id
+            group["chat_id"],
+            user_id
         )
 
-        return member.status in ("creator", "administrator")
+        return member.status in (
+            "creator",
+            "administrator"
+        )
 
     except Exception:
         return False
 
 
-async def require_admin(message):
-    if not await is_group_admin(message.from_user.id):
+async def check_admin(message):
+
+    if not await is_admin(message.from_user.id):
+
         await message.answer(
-            "⛔ Управлять ботом могут только "
-            "администраторы подключённой группы."
+            "⛔ Только администраторы подключённой группы "
+            "могут управлять сообщениями."
         )
+
         return False
 
     return True
 
 
-async def callback_admin(callback):
-    if not await is_group_admin(callback.from_user.id):
+async def check_callback_admin(callback):
+
+    if not await is_admin(callback.from_user.id):
+
         await callback.answer(
-            "Нет прав администратора",
+            "Нет прав администратора!",
             show_alert=True
         )
+
         return False
 
     return True
 
 
-# ---------------- STATES ----------------
+# =====================================
+# КЛАВИАТУРЫ
+# =====================================
 
-class AddFlow(StatesGroup):
-    waiting_text = State()
-    waiting_interval = State()
+def main_keyboard():
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="➕ Добавить сообщение",
+                    callback_data="add"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📋 Мои сообщения",
+                    callback_data="list"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔄 Обновить",
+                    callback_data="list"
+                )
+            ]
+        ]
+    )
 
 
-class EditTextFlow(StatesGroup):
-    waiting_text = State()
+def message_keyboard(schedule_id, enabled):
+
+    if enabled:
+        toggle_text = "⏸ Выключить"
+        toggle_action = "pause"
+    else:
+        toggle_text = "▶️ Включить"
+        toggle_action = "resume"
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=toggle_text,
+                    callback_data=f"{toggle_action}:{schedule_id}"
+                ),
+                InlineKeyboardButton(
+                    text="⏱ Интервал",
+                    callback_data=f"interval:{schedule_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="✏️ Изменить текст",
+                    callback_data=f"edit:{schedule_id}"
+                ),
+                InlineKeyboardButton(
+                    text="🗑 Удалить",
+                    callback_data=f"delete:{schedule_id}"
+                )
+            ]
+        ]
+    )
 
 
-class EditIntervalFlow(StatesGroup):
-    waiting_interval = State()
+# =====================================
+# ГЛАВНОЕ МЕНЮ
+# =====================================
 
+async def show_menu(message):
 
-# ---------------- START ----------------
+    group = get_group()
+
+    if not group:
+
+        await message.answer(
+            "👋 Добро пожаловать в Бот модератор!\n\n"
+            "Для начала:\n"
+            "1. Добавьте меня в Telegram-группу.\n"
+            "2. Назначьте меня администратором.\n"
+            "3. В группе выполните команду /bind.\n\n"
+            "После этого вернитесь сюда.",
+        )
+
+        return
+
+    if not await check_admin(message):
+        return
+
+    await message.answer(
+        "🤖 БОТ МОДЕРАТОР\n\n"
+        f"📢 Группа: {group['chat_title']}\n\n"
+        "Выберите действие:",
+        reply_markup=main_keyboard()
+    )
+
 
 @dp.message(Command("start"))
 async def start(message: Message):
 
     if message.chat.type != "private":
         await message.answer(
-            "Для подключения группы используйте /bind."
+            "Откройте личный чат со мной."
         )
         return
 
-    target = get_target()
-
-    if not target:
-        await message.answer(
-            "Привет! Я бот повторяющихся сообщений.\n\n"
-            "1. Добавьте меня в группу.\n"
-            "2. Назначьте администратором.\n"
-            "3. В группе выполните /bind.\n"
-            "4. Вернитесь сюда и нажмите /start."
-        )
-        return
-
-    if not await is_group_admin(message.from_user.id):
-        await message.answer(
-            "Доступ разрешён только администраторам группы."
-        )
-        return
-
-    await message.answer(
-        f"✅ Группа: {target['chat_title']}\n\n"
-        "Команды:\n"
-        "/add — добавить сообщение\n"
-        "/list — список сообщений\n"
-        "/pause ID — выключить\n"
-        "/resume ID — включить\n"
-        "/interval ID МИНУТЫ — изменить интервал\n"
-        "/delete ID — удалить\n"
-        "/help — помощь"
-    )
+    await show_menu(message)
 
 
 @dp.message(Command("help"))
 async def help_command(message: Message):
-    await start(message)
+
+    await show_menu(message)
 
 
-# ---------------- CONNECT GROUP ----------------
+# =====================================
+# ПОДКЛЮЧЕНИЕ ГРУППЫ
+# =====================================
 
 @dp.message(Command("bind"))
-async def bind(message: Message):
+async def bind_group(message: Message):
 
     if message.chat.type not in ("group", "supergroup"):
+
         await message.answer(
-            "Команду /bind нужно выполнить в группе."
+            "Команду /bind нужно отправить в группе."
         )
         return
 
@@ -203,97 +310,130 @@ async def bind(message: Message):
     )
 
     if member.status not in ("creator", "administrator"):
+
         await message.answer(
-            "Подключить группу может только администратор."
+            "⛔ Подключить группу может только администратор."
         )
         return
 
-    me = await bot.get_me()
+    bot_info = await bot.get_me()
 
     bot_member = await bot.get_chat_member(
         message.chat.id,
-        me.id
+        bot_info.id
     )
 
     if bot_member.status not in ("creator", "administrator"):
+
         await message.answer(
-            "Сначала назначьте бота администратором "
+            "Сначала назначьте бота администратором группы "
             "с правом отправки сообщений."
         )
         return
 
-    set_target(
+    save_group(
         message.chat.id,
         message.chat.title or str(message.chat.id)
     )
 
     await message.answer(
-        "✅ Группа успешно подключена!\n"
-        "Теперь откройте личный чат с ботом."
+        "✅ Группа успешно подключена!\n\n"
+        "Теперь откройте личный чат с ботом "
+        "и отправьте /start."
     )
 
 
-# ---------------- ADD MESSAGE ----------------
+# =====================================
+# ДОБАВЛЕНИЕ СООБЩЕНИЯ
+# =====================================
 
-@dp.message(Command("add"))
-async def add_start(message: Message, state: FSMContext):
+async def begin_add(message, state):
 
     if message.chat.type != "private":
-        await message.answer(
-            "Добавляйте сообщения в личном чате с ботом."
-        )
         return
 
-    if not await require_admin(message):
+    if not await check_admin(message):
         return
 
-    await state.set_state(AddFlow.waiting_text)
+    await state.set_state(AddMessage.waiting_text)
 
     await message.answer(
+        "➕ ДОБАВЛЕНИЕ СООБЩЕНИЯ\n\n"
+        "Отправьте текст, который бот должен "
+        "повторять в группе."
+    )
+
+
+@dp.message(Command("add"))
+async def add_command(message: Message, state: FSMContext):
+
+    await begin_add(message, state)
+
+
+@dp.callback_query(F.data == "add")
+async def add_button(callback: CallbackQuery, state: FSMContext):
+
+    if not await check_callback_admin(callback):
+        return
+
+    await state.set_state(AddMessage.waiting_text)
+
+    await callback.message.answer(
         "✏️ Отправьте текст нового сообщения."
     )
 
+    await callback.answer()
 
-@dp.message(AddFlow.waiting_text)
-async def add_text(message: Message, state: FSMContext):
 
-    if not await require_admin(message):
+@dp.message(AddMessage.waiting_text)
+async def receive_text(message: Message, state: FSMContext):
+
+    if message.chat.type != "private":
+        return
+
+    if not await check_admin(message):
         await state.clear()
         return
 
-    if not message.text:
-        await message.answer("Отправьте обычный текст.")
-        return
+    if not message.text or len(message.text) > 4096:
 
-    if len(message.text) > 4096:
-        await message.answer("Максимум 4096 символов.")
+        await message.answer(
+            "Отправьте текстовое сообщение до 4096 символов."
+        )
         return
 
     await state.update_data(text=message.text)
-    await state.set_state(AddFlow.waiting_interval)
+
+    await state.set_state(AddMessage.waiting_interval)
 
     await message.answer(
-        "⏱ Через сколько минут повторять сообщение?\n"
-        "Например: 30"
+        "⏱ Теперь укажите интервал повторения в минутах.\n\n"
+        "Например: 30\n\n"
+        "Это означает, что сообщение будет отправляться "
+        "каждые 30 минут."
     )
 
 
-@dp.message(AddFlow.waiting_interval)
-async def add_interval(message: Message, state: FSMContext):
+@dp.message(AddMessage.waiting_interval)
+async def receive_interval(message: Message, state: FSMContext):
 
-    if not await require_admin(message):
+    if message.chat.type != "private":
+        return
+
+    if not await check_admin(message):
         await state.clear()
         return
 
     try:
-        minutes = int(message.text.strip())
+        minutes = int((message.text or "").strip())
 
-        if minutes < 1 or minutes > 525600:
+        if not 1 <= minutes <= 525600:
             raise ValueError
 
-    except (ValueError, AttributeError):
+    except ValueError:
+
         await message.answer(
-            "Введите число минут от 1 до 525600."
+            "Введите число от 1 до 525600."
         )
         return
 
@@ -301,318 +441,417 @@ async def add_interval(message: Message, state: FSMContext):
 
     next_run = time.time() + minutes * 60
 
-    with db() as conn:
-        cur = conn.execute("""
-            INSERT INTO schedules
-            (text, interval_minutes, next_run, enabled)
-            VALUES (?, ?, ?, 1)
-        """, (data["text"], minutes, next_run))
+    with connect_db() as conn:
 
-        sid = cur.lastrowid
+        cursor = conn.execute("""
+            INSERT INTO schedules(
+                text,
+                interval_minutes,
+                next_run,
+                enabled
+            )
+            VALUES(?,?,?,1)
+        """, (
+            data["text"],
+            minutes,
+            next_run
+        ))
+
+        schedule_id = cursor.lastrowid
 
     await state.clear()
 
     await message.answer(
-        f"✅ Сообщение №{sid} добавлено!\n\n"
-        f"Интервал: {minutes} минут\n"
-        f"Первая отправка: через {minutes} минут.\n\n"
-        "Добавить ещё: /add"
+        f"✅ СООБЩЕНИЕ ДОБАВЛЕНО!\n\n"
+        f"🆔 Номер: {schedule_id}\n"
+        f"⏱ Интервал: {minutes} минут\n"
+        f"🟢 Статус: Включено\n\n"
+        f"Первая отправка произойдёт через {minutes} минут.",
+        reply_markup=main_keyboard()
     )
 
 
-# ---------------- MESSAGE BUTTONS ----------------
+# =====================================
+# СПИСОК СООБЩЕНИЙ
+# =====================================
 
-def schedule_keyboard(sid, enabled):
+async def show_schedules(message):
 
-    toggle_text = (
-        "⏸ Выключить" if enabled else "▶️ Включить"
-    )
-
-    toggle_action = (
-        "pause" if enabled else "resume"
-    )
-
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=toggle_text,
-                    callback_data=f"{toggle_action}:{sid}"
-                ),
-                InlineKeyboardButton(
-                    text="⏱ Интервал",
-                    callback_data=f"editint:{sid}"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="✏️ Изменить текст",
-                    callback_data=f"edittext:{sid}"
-                ),
-                InlineKeyboardButton(
-                    text="🗑 Удалить",
-                    callback_data=f"delete:{sid}"
-                )
-            ]
-        ]
-    )
-
-
-# ---------------- LIST ----------------
-
-@dp.message(Command("list"))
-async def list_schedules(message: Message):
-
-    if message.chat.type != "private":
+    if not await check_admin(message):
         return
 
-    if not await require_admin(message):
-        return
+    with connect_db() as conn:
 
-    with db() as conn:
         rows = conn.execute(
             "SELECT * FROM schedules ORDER BY id"
         ).fetchall()
 
     if not rows:
+
         await message.answer(
-            "Пока нет сообщений.\nИспользуйте /add"
+            "📭 Пока нет повторяющихся сообщений.\n\n"
+            "Нажмите «Добавить сообщение».",
+            reply_markup=main_keyboard()
         )
         return
 
     for row in rows:
 
+        enabled = bool(row["enabled"])
+
         status = (
             "🟢 Включено"
-            if row["enabled"]
+            if enabled
             else "⏸ Выключено"
         )
 
-        next_time = (
-            datetime.fromtimestamp(
-                row["next_run"], tz
-            ).strftime("%d.%m.%Y %H:%M")
-            if row["enabled"]
-            else "Не запланирована"
-        )
+        if enabled:
+
+            next_time = datetime.fromtimestamp(
+                row["next_run"],
+                tz
+            ).strftime("%d.%m.%Y в %H:%M")
+
+        else:
+
+            next_time = "Не запланирована"
 
         await message.answer(
-            f"📌 Сообщение №{row['id']}\n"
+            f"📌 СООБЩЕНИЕ №{row['id']}\n\n"
             f"{status}\n"
-            f"Интервал: {row['interval_minutes']} минут\n"
-            f"Следующая отправка: {next_time}\n\n"
-            f"{row['text'][:700]}",
-            reply_markup=schedule_keyboard(
+            f"⏱ Каждые: {row['interval_minutes']} минут\n"
+            f"🕒 Следующая отправка: {next_time}\n\n"
+            f"📝 Текст:\n{row['text']}",
+            reply_markup=message_keyboard(
                 row["id"],
-                bool(row["enabled"])
+                enabled
             )
         )
 
 
-# ---------------- TOGGLE ----------------
+@dp.message(Command("list"))
+async def list_command(message: Message):
 
-@dp.callback_query(F.data.startswith(("pause:", "resume:")))
-async def toggle_schedule(callback: CallbackQuery):
-
-    if not await callback_admin(callback):
+    if message.chat.type != "private":
         return
 
-    action, raw_id = callback.data.split(":")
-    sid = int(raw_id)
+    await show_schedules(message)
 
-    enabled = 0 if action == "pause" else 1
 
-    with db() as conn:
+@dp.callback_query(F.data == "list")
+async def list_button(callback: CallbackQuery):
 
-        row = conn.execute(
-            "SELECT * FROM schedules WHERE id=?",
-            (sid,)
-        ).fetchone()
+    if not await check_callback_admin(callback):
+        return
 
-        if not row:
-            await callback.answer(
-                "Сообщение не найдено",
-                show_alert=True
-            )
-            return
+    await show_schedules(callback.message)
 
-        next_run = (
-            time.time() + row["interval_minutes"] * 60
-            if enabled
-            else row["next_run"]
+    await callback.answer()
+
+
+# =====================================
+# ВКЛЮЧЕНИЕ И ВЫКЛЮЧЕНИЕ
+# =====================================
+
+@dp.callback_query(F.data.startswith("pause:"))
+async def pause_schedule(callback: CallbackQuery):
+
+    if not await check_callback_admin(callback):
+        return
+
+    schedule_id = int(callback.data.split(":")[1])
+
+    row = get_schedule(schedule_id)
+
+    if not row:
+        await callback.answer("Сообщение не найдено.")
+        return
+
+    with connect_db() as conn:
+
+        conn.execute(
+            "UPDATE schedules SET enabled=0 WHERE id=?",
+            (schedule_id,)
         )
+
+    await callback.message.edit_reply_markup(
+        reply_markup=message_keyboard(
+            schedule_id,
+            False
+        )
+    )
+
+    await callback.answer("⏸ Сообщение выключено")
+
+
+@dp.callback_query(F.data.startswith("resume:"))
+async def resume_schedule(callback: CallbackQuery):
+
+    if not await check_callback_admin(callback):
+        return
+
+    schedule_id = int(callback.data.split(":")[1])
+
+    row = get_schedule(schedule_id)
+
+    if not row:
+        await callback.answer("Сообщение не найдено.")
+        return
+
+    next_run = time.time() + row["interval_minutes"] * 60
+
+    with connect_db() as conn:
 
         conn.execute("""
             UPDATE schedules
-            SET enabled=?, next_run=?
+            SET enabled=1, next_run=?
             WHERE id=?
-        """, (enabled, next_run, sid))
-
-    await callback.answer("Готово")
+        """, (next_run, schedule_id))
 
     await callback.message.edit_reply_markup(
-        reply_markup=schedule_keyboard(sid, bool(enabled))
+        reply_markup=message_keyboard(
+            schedule_id,
+            True
+        )
     )
 
+    await callback.answer("▶️ Сообщение включено")
 
-# ---------------- DELETE ----------------
+
+# =====================================
+# УДАЛЕНИЕ
+# =====================================
 
 @dp.callback_query(F.data.startswith("delete:"))
 async def delete_schedule(callback: CallbackQuery):
 
-    if not await callback_admin(callback):
+    if not await check_callback_admin(callback):
         return
 
-    sid = int(callback.data.split(":")[1])
+    schedule_id = int(callback.data.split(":")[1])
 
-    with db() as conn:
-        conn.execute(
+    with connect_db() as conn:
+
+        cursor = conn.execute(
             "DELETE FROM schedules WHERE id=?",
-            (sid,)
+            (schedule_id,)
         )
 
-    await callback.answer("Удалено")
+    if cursor.rowcount:
 
-    await callback.message.edit_text(
-        f"🗑 Сообщение №{sid} удалено."
-    )
+        await callback.message.edit_text(
+            f"🗑 Сообщение №{schedule_id} удалено."
+        )
+
+        await callback.answer("Удалено")
+
+    else:
+
+        await callback.answer(
+            "Сообщение не найдено.",
+            show_alert=True
+        )
 
 
-# ---------------- EDIT INTERVAL ----------------
+# =====================================
+# ИЗМЕНЕНИЕ ИНТЕРВАЛА
+# =====================================
 
-@dp.callback_query(F.data.startswith("editint:"))
+@dp.callback_query(F.data.startswith("interval:"))
 async def edit_interval_start(
     callback: CallbackQuery,
     state: FSMContext
 ):
 
-    if not await callback_admin(callback):
+    if not await check_callback_admin(callback):
         return
 
-    sid = int(callback.data.split(":")[1])
+    schedule_id = int(callback.data.split(":")[1])
 
-    await state.update_data(schedule_id=sid)
+    if not get_schedule(schedule_id):
 
-    await state.set_state(
-        EditIntervalFlow.waiting_interval
-    )
+        await callback.answer(
+            "Сообщение не найдено.",
+            show_alert=True
+        )
+        return
+
+    await state.update_data(schedule_id=schedule_id)
+
+    await state.set_state(EditMessage.waiting_interval)
 
     await callback.message.answer(
-        f"Введите новый интервал в минутах "
-        f"для сообщения №{sid}."
+        f"⏱ Введите новый интервал для сообщения №{schedule_id}."
     )
 
     await callback.answer()
 
 
-@dp.message(EditIntervalFlow.waiting_interval)
-async def edit_interval_finish(
-    message: Message,
-    state: FSMContext
-):
+@dp.message(EditMessage.waiting_interval)
+async def edit_interval_finish(message: Message, state: FSMContext):
 
-    if not await require_admin(message):
+    if message.chat.type != "private":
+        return
+
+    if not await check_admin(message):
         await state.clear()
         return
 
     try:
-        minutes = int(message.text.strip())
+        minutes = int((message.text or "").strip())
 
-        if minutes < 1 or minutes > 525600:
+        if not 1 <= minutes <= 525600:
             raise ValueError
 
-    except (ValueError, AttributeError):
-        await message.answer("Введите корректное число минут.")
+    except ValueError:
+
+        await message.answer(
+            "Введите число от 1 до 525600."
+        )
         return
 
     data = await state.get_data()
-    sid = data["schedule_id"]
 
-    with db() as conn:
-        cur = conn.execute("""
+    schedule_id = data["schedule_id"]
+
+    next_run = time.time() + minutes * 60
+
+    with connect_db() as conn:
+
+        cursor = conn.execute("""
             UPDATE schedules
             SET interval_minutes=?, next_run=?
             WHERE id=?
         """, (
             minutes,
-            time.time() + minutes * 60,
-            sid
+            next_run,
+            schedule_id
         ))
 
     await state.clear()
 
-    await message.answer(
-        "✅ Интервал изменён."
-        if cur.rowcount
-        else "Сообщение не найдено."
-    )
+    if cursor.rowcount:
+
+        await message.answer(
+            f"✅ Интервал сообщения №{schedule_id} изменён.\n"
+            f"Новый интервал: {minutes} минут."
+        )
+
+    else:
+
+        await message.answer("Сообщение не найдено.")
 
 
-# ---------------- EDIT TEXT ----------------
+# =====================================
+# ИЗМЕНЕНИЕ ТЕКСТА
+# =====================================
 
-@dp.callback_query(F.data.startswith("edittext:"))
+@dp.callback_query(F.data.startswith("edit:"))
 async def edit_text_start(
     callback: CallbackQuery,
     state: FSMContext
 ):
 
-    if not await callback_admin(callback):
+    if not await check_callback_admin(callback):
         return
 
-    sid = int(callback.data.split(":")[1])
+    schedule_id = int(callback.data.split(":")[1])
 
-    await state.update_data(schedule_id=sid)
+    if not get_schedule(schedule_id):
 
-    await state.set_state(
-        EditTextFlow.waiting_text
-    )
+        await callback.answer(
+            "Сообщение не найдено.",
+            show_alert=True
+        )
+        return
+
+    await state.update_data(schedule_id=schedule_id)
+
+    await state.set_state(EditMessage.waiting_text)
 
     await callback.message.answer(
-        f"Отправьте новый текст для сообщения №{sid}."
+        f"✏️ Отправьте новый текст для сообщения №{schedule_id}."
     )
 
     await callback.answer()
 
 
-@dp.message(EditTextFlow.waiting_text)
-async def edit_text_finish(
-    message: Message,
-    state: FSMContext
-):
+@dp.message(EditMessage.waiting_text)
+async def edit_text_finish(message: Message, state: FSMContext):
 
-    if not await require_admin(message):
+    if message.chat.type != "private":
+        return
+
+    if not await check_admin(message):
         await state.clear()
         return
 
     if not message.text or len(message.text) > 4096:
-        await message.answer("Отправьте текст до 4096 символов.")
+
+        await message.answer(
+            "Отправьте текст до 4096 символов."
+        )
         return
 
-    sid = (await state.get_data())["schedule_id"]
+    data = await state.get_data()
 
-    with db() as conn:
-        cur = conn.execute(
+    schedule_id = data["schedule_id"]
+
+    with connect_db() as conn:
+
+        cursor = conn.execute(
             "UPDATE schedules SET text=? WHERE id=?",
-            (message.text, sid)
+            (message.text, schedule_id)
         )
 
     await state.clear()
 
-    await message.answer(
-        "✅ Текст изменён."
-        if cur.rowcount
-        else "Сообщение не найдено."
-    )
+    if cursor.rowcount:
+
+        await message.answer(
+            f"✅ Текст сообщения №{schedule_id} изменён."
+        )
+
+    else:
+
+        await message.answer("Сообщение не найдено.")
 
 
-# ---------------- TEXT COMMANDS ----------------
+# =====================================
+# КОМАНДЫ УПРАВЛЕНИЯ
+# =====================================
 
 @dp.message(Command("pause"))
 async def pause_command(
     message: Message,
     command: CommandObject
 ):
-    await simple_toggle(message, command, False)
+
+    if message.chat.type != "private":
+        return
+
+    if not await check_admin(message):
+        return
+
+    try:
+        schedule_id = int(command.args.strip())
+    except (ValueError, AttributeError):
+        await message.answer("Пример: /pause 1")
+        return
+
+    row = get_schedule(schedule_id)
+
+    if not row:
+        await message.answer("Сообщение не найдено.")
+        return
+
+    with connect_db() as conn:
+        conn.execute(
+            "UPDATE schedules SET enabled=0 WHERE id=?",
+            (schedule_id,)
+        )
+
+    await message.answer("⏸ Сообщение выключено.")
 
 
 @dp.message(Command("resume"))
@@ -620,53 +859,35 @@ async def resume_command(
     message: Message,
     command: CommandObject
 ):
-    await simple_toggle(message, command, True)
-
-
-async def simple_toggle(message, command, enabled):
 
     if message.chat.type != "private":
         return
 
-    if not await require_admin(message):
+    if not await check_admin(message):
         return
 
     try:
-        sid = int(command.args.strip())
+        schedule_id = int(command.args.strip())
     except (ValueError, AttributeError):
-        await message.answer(
-            "Укажите ID. Например: /pause 2"
-        )
+        await message.answer("Пример: /resume 1")
         return
 
-    with db() as conn:
+    row = get_schedule(schedule_id)
 
-        row = conn.execute(
-            "SELECT interval_minutes FROM schedules WHERE id=?",
-            (sid,)
-        ).fetchone()
+    if not row:
+        await message.answer("Сообщение не найдено.")
+        return
 
-        if not row:
-            await message.answer("Сообщение не найдено.")
-            return
+    next_run = time.time() + row["interval_minutes"] * 60
 
-        next_run = (
-            time.time() + row["interval_minutes"] * 60
-            if enabled
-            else time.time()
-        )
-
+    with connect_db() as conn:
         conn.execute("""
             UPDATE schedules
-            SET enabled=?, next_run=?
+            SET enabled=1, next_run=?
             WHERE id=?
-        """, (int(enabled), next_run, sid))
+        """, (next_run, schedule_id))
 
-    await message.answer(
-        "▶️ Включено."
-        if enabled
-        else "⏸ Выключено."
-    )
+    await message.answer("▶️ Сообщение включено.")
 
 
 @dp.message(Command("delete"))
@@ -678,26 +899,25 @@ async def delete_command(
     if message.chat.type != "private":
         return
 
-    if not await require_admin(message):
+    if not await check_admin(message):
         return
 
     try:
-        sid = int(command.args.strip())
+        schedule_id = int(command.args.strip())
     except (ValueError, AttributeError):
-        await message.answer(
-            "Пример: /delete 2"
-        )
+        await message.answer("Пример: /delete 1")
         return
 
-    with db() as conn:
-        cur = conn.execute(
+    with connect_db() as conn:
+
+        cursor = conn.execute(
             "DELETE FROM schedules WHERE id=?",
-            (sid,)
+            (schedule_id,)
         )
 
     await message.answer(
         "🗑 Удалено."
-        if cur.rowcount
+        if cursor.rowcount
         else "Сообщение не найдено."
     )
 
@@ -711,107 +931,196 @@ async def interval_command(
     if message.chat.type != "private":
         return
 
-    if not await require_admin(message):
+    if not await check_admin(message):
         return
 
     try:
-        sid, minutes = map(
-            int, command.args.split()
+        schedule_id, minutes = map(
+            int,
+            command.args.split()
         )
 
-        if minutes < 1 or minutes > 525600:
+        if not 1 <= minutes <= 525600:
             raise ValueError
 
     except (ValueError, AttributeError):
         await message.answer(
             "Формат: /interval ID МИНУТЫ\n"
-            "Пример: /interval 2 45"
+            "Например: /interval 1 30"
         )
         return
 
-    with db() as conn:
-        cur = conn.execute("""
+    next_run = time.time() + minutes * 60
+
+    with connect_db() as conn:
+
+        cursor = conn.execute("""
             UPDATE schedules
             SET interval_minutes=?, next_run=?
             WHERE id=?
         """, (
             minutes,
-            time.time() + minutes * 60,
-            sid
+            next_run,
+            schedule_id
         ))
 
     await message.answer(
         "✅ Интервал изменён."
-        if cur.rowcount
+        if cursor.rowcount
         else "Сообщение не найдено."
     )
 
 
-# ---------------- SENDING TIMER ----------------
+# =====================================
+# НЕЗАВИСИМЫЕ ТАЙМЕРЫ
+# =====================================
 
-async def sender_loop():
+async def scheduler():
 
     while True:
 
         try:
-            target = get_target()
 
-            if target:
+            group = get_group()
+
+            if group:
 
                 now = time.time()
 
-                with db() as conn:
-                    due = conn.execute("""
+                with connect_db() as conn:
+
+                    rows = conn.execute("""
                         SELECT *
                         FROM schedules
                         WHERE enabled=1 AND next_run<=?
                         ORDER BY next_run
                     """, (now,)).fetchall()
 
-                for row in due:
+                for row in rows:
+
+                    # Сначала назначаем следующее время.
+                    # Каждый таймер работает независимо.
 
                     next_run = (
                         time.time()
                         + row["interval_minutes"] * 60
                     )
 
-                    with db() as conn:
+                    with connect_db() as conn:
+
                         conn.execute("""
                             UPDATE schedules
                             SET next_run=?
                             WHERE id=? AND enabled=1
-                        """, (next_run, row["id"]))
+                        """, (
+                            next_run,
+                            row["id"]
+                        ))
 
                     try:
+
                         await bot.send_message(
-                            target["chat_id"],
+                            group["chat_id"],
                             row["text"]
                         )
 
+                        log.info(
+                            "Sent scheduled message %s",
+                            row["id"]
+                        )
+
                     except Exception:
+
                         log.exception(
-                            "Ошибка отправки сообщения %s",
+                            "Failed to send message %s",
                             row["id"]
                         )
 
         except Exception:
-            log.exception("Ошибка таймера")
+
+            log.exception("Scheduler error")
 
         await asyncio.sleep(5)
 
 
-# ---------------- START BOT ----------------
+# =====================================
+# HTTP SERVER ДЛЯ RENDER
+# =====================================
+
+async def home(request):
+
+    return web.Response(
+        text="BOT MODERATOR IS RUNNING",
+        content_type="text/plain"
+    )
+
+
+async def health(request):
+
+    return web.json_response({
+        "status": "ok",
+        "service": "bot-moderator"
+    })
+
+
+async def start_web_server():
+
+    app = web.Application()
+
+    app.router.add_get("/", home)
+    app.router.add_get("/health", health)
+
+    runner = web.AppRunner(app)
+
+    await runner.setup()
+
+    site = web.TCPSite(
+        runner,
+        "0.0.0.0",
+        PORT
+    )
+
+    await site.start()
+
+    log.info("Web server started on port %s", PORT)
+
+    return runner
+
+
+# =====================================
+# ЗАПУСК
+# =====================================
 
 async def main():
 
     init_db()
 
-    asyncio.create_task(sender_loop())
+    runner = await start_web_server()
 
-    log.info("Moderator bot started")
+    scheduler_task = asyncio.create_task(
+        scheduler()
+    )
 
-    await dp.start_polling(bot)
+    try:
+
+        log.info("BOT MODERATOR STARTED")
+
+        await dp.start_polling(bot)
+
+    finally:
+
+        scheduler_task.cancel()
+
+        await asyncio.gather(
+            scheduler_task,
+            return_exceptions=True
+        )
+
+        await runner.cleanup()
+
+        await bot.session.close()
 
 
 if __name__ == "__main__":
+
     asyncio.run(main())
