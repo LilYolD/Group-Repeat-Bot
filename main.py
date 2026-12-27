@@ -1,314 +1,170 @@
-
 import asyncio
 import logging
 import os
 import sqlite3
-import time
-from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from html import escape
 from urllib.parse import urlparse
 
-from dotenv import load_dotenv
 from aiohttp import web
-
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ChatType, ParseMode
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     Message,
     CallbackQuery,
-    ReplyKeyboardMarkup,
-    KeyboardButton,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
 )
-from aiogram.enums import ChatType
-from aiogram.client.default import DefaultBotProperties
-
-
-# ==================================================
-# НАСТРОЙКИ
-# ==================================================
+from dotenv import load_dotenv
 
 load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DB_PATH = os.getenv("DB_PATH", "bot_data.sqlite3")
-PORT = int(os.getenv("PORT", "10000"))
 
-if not BOT_TOKEN:
-    raise RuntimeError("Не задан BOT_TOKEN в переменных окружения.")
+# Неизменяемая реклама владельца бота
+AD_URL = "https://t.me/Y_FETISH"
+AD_TEXT = "Y-FETISH | ЗНАКОМСТВА | ПОИСК ГОСПОЖИ"
+
+WELCOME = (
+    "Привет! Это бот повторяющихся публикаций.\n"
+    "Можно добавлять фото, текст и кнопку со ссылкой."
+)
+
+BTN_ADD = "➕ Добавить публикацию"
+BTN_LIST = "📋 Мои публикации"
+BTN_REFRESH = "🔄 Обновить"
+BTN_SKIP = "Пропустить"
+BTN_CANCEL = "Отмена"
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
 log = logging.getLogger("moderator-bot")
 
+if not BOT_TOKEN:
+    raise RuntimeError("Не задан BOT_TOKEN в переменных окружения Render.")
+
 bot = Bot(
     token=BOT_TOKEN,
-    default=DefaultBotProperties(),
+    default=DefaultBotProperties(parse_mode=ParseMode.HTML),
 )
 dp = Dispatcher()
 
 
-# ==================================================
-# БАЗА ДАННЫХ
-# ==================================================
+# -------------------- СОСТОЯНИЯ --------------------
 
-def connect_db():
-    return sqlite3.connect(DB_PATH)
+class CreatePublication(StatesGroup):
+    photo = State()
+    text = State()
+    button_text = State()
+    button_url = State()
+    interval = State()
+
+
+class EditPublication(StatesGroup):
+    value = State()
+
+
+# -------------------- БАЗА ДАННЫХ --------------------
+
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parse_date(value):
+    try:
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is None:
+            result = result.replace(tzinfo=timezone.utc)
+        return result.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc)
 
 
 def init_db():
-    with closing(connect_db()) as con:
-        cur = con.cursor()
-
-        cur.execute("""
+    with db() as conn:
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
-                id INTEGER PRIMARY KEY,
+                owner_id INTEGER PRIMARY KEY,
                 chat_id INTEGER,
                 chat_title TEXT,
-                owner_id INTEGER
+                updated_at TEXT
             )
         """)
 
-        cur.execute("""
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS schedules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                text TEXT,
-                interval_minutes INTEGER,
-                next_run REAL,
-                enabled INTEGER DEFAULT 1
+                owner_id INTEGER NOT NULL DEFAULT 0,
+                chat_id INTEGER NOT NULL DEFAULT 0,
+                photo_file_id TEXT,
+                text TEXT NOT NULL DEFAULT '',
+                button_text TEXT NOT NULL DEFAULT '',
+                button_url TEXT NOT NULL DEFAULT '',
+                interval_minutes INTEGER NOT NULL DEFAULT 60,
+                next_run TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT
             )
         """)
 
-        cur.execute("PRAGMA table_info(settings)")
-        settings_columns = [row[1] for row in cur.fetchall()]
-
-        if "owner_id" not in settings_columns:
-            cur.execute(
-                "ALTER TABLE settings ADD COLUMN owner_id INTEGER"
-            )
-
-        cur.execute("PRAGMA table_info(schedules)")
-        schedule_columns = [row[1] for row in cur.fetchall()]
-
-        new_columns = {
-            "photo_file_id": "TEXT",
-            "button_text": "TEXT",
-            "button_url": "TEXT",
+        # Добавляем недостающие колонки в старую базу,
+        # не удаляя существующие записи.
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(schedules)")
         }
 
-        for column, column_type in new_columns.items():
-            if column not in schedule_columns:
-                cur.execute(
-                    f"ALTER TABLE schedules ADD COLUMN "
-                    f"{column} {column_type}"
+        additions = {
+            "owner_id": "INTEGER NOT NULL DEFAULT 0",
+            "chat_id": "INTEGER NOT NULL DEFAULT 0",
+            "photo_file_id": "TEXT",
+            "text": "TEXT NOT NULL DEFAULT ''",
+            "button_text": "TEXT NOT NULL DEFAULT ''",
+            "button_url": "TEXT NOT NULL DEFAULT ''",
+            "interval_minutes": "INTEGER NOT NULL DEFAULT 60",
+            "next_run": "TEXT",
+            "active": "INTEGER NOT NULL DEFAULT 1",
+            "created_at": "TEXT",
+        }
+
+        for column, declaration in additions.items():
+            if column not in columns:
+                conn.execute(
+                    f"ALTER TABLE schedules ADD COLUMN {column} {declaration}"
                 )
 
-        cur.execute("SELECT id FROM settings WHERE id=1")
-        if not cur.fetchone():
-            cur.execute("""
-                INSERT INTO settings
-                (id, chat_id, chat_title, owner_id)
-                VALUES (1, NULL, NULL, NULL)
-            """)
-
-        con.commit()
-
-
-def get_settings():
-    with closing(connect_db()) as con:
-        cur = con.cursor()
-        cur.execute("""
-            SELECT chat_id, chat_title, owner_id
-            FROM settings
-            WHERE id=1
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_schedules_due
+            ON schedules(active, next_run)
         """)
-        return cur.fetchone()
+
+        conn.commit()
 
 
-def save_group(chat_id, title, owner_id):
-    with closing(connect_db()) as con:
-        con.execute("""
-            UPDATE settings
-            SET chat_id=?, chat_title=?, owner_id=?
-            WHERE id=1
-        """, (chat_id, title, owner_id))
-        con.commit()
-
-
-def is_owner(user_id):
-    settings = get_settings()
-    return bool(settings and settings[2] == user_id)
-
-
-def add_schedule(text, interval, photo, button_text, button_url):
-    next_run = time.time() + interval * 60
-
-    with closing(connect_db()) as con:
-        cur = con.cursor()
-        cur.execute("""
-            INSERT INTO schedules (
-                text,
-                interval_minutes,
-                next_run,
-                enabled,
-                photo_file_id,
-                button_text,
-                button_url
-            )
-            VALUES (?, ?, ?, 1, ?, ?, ?)
-        """, (
-            text,
-            interval,
-            next_run,
-            photo,
-            button_text,
-            button_url,
-        ))
-        con.commit()
-        return cur.lastrowid
-
-
-def get_schedules():
-    with closing(connect_db()) as con:
-        cur = con.cursor()
-        cur.execute("""
-            SELECT
-                id,
-                text,
-                interval_minutes,
-                next_run,
-                enabled,
-                photo_file_id,
-                button_text,
-                button_url
-            FROM schedules
-            ORDER BY id
-        """)
-        return cur.fetchall()
-
-
-def get_schedule(schedule_id):
-    with closing(connect_db()) as con:
-        cur = con.cursor()
-        cur.execute("""
-            SELECT
-                id,
-                text,
-                interval_minutes,
-                next_run,
-                enabled,
-                photo_file_id,
-                button_text,
-                button_url
-            FROM schedules
-            WHERE id=?
-        """, (schedule_id,))
-        return cur.fetchone()
-
-
-def update_field(schedule_id, field, value):
-    allowed = {
-        "text",
-        "interval_minutes",
-        "photo_file_id",
-        "button_text",
-        "button_url",
-    }
-
-    if field not in allowed:
-        return
-
-    with closing(connect_db()) as con:
-        if field == "interval_minutes":
-            con.execute("""
-                UPDATE schedules
-                SET interval_minutes=?, next_run=?
-                WHERE id=?
-            """, (
-                int(value),
-                time.time() + int(value) * 60,
-                schedule_id,
-            ))
-        else:
-            con.execute(
-                f"UPDATE schedules SET {field}=? WHERE id=?",
-                (value, schedule_id),
-            )
-
-        con.commit()
-
-
-def set_enabled(schedule_id, enabled):
-    with closing(connect_db()) as con:
-        con.execute("""
-            UPDATE schedules
-            SET enabled=?, next_run=?
-            WHERE id=?
-        """, (
-            1 if enabled else 0,
-            time.time() + 60,
-            schedule_id,
-        ))
-        con.commit()
-
-
-def delete_schedule(schedule_id):
-    with closing(connect_db()) as con:
-        con.execute(
-            "DELETE FROM schedules WHERE id=?",
-            (schedule_id,),
-        )
-        con.commit()
-
-
-def get_due_schedules():
-    with closing(connect_db()) as con:
-        cur = con.cursor()
-        cur.execute("""
-            SELECT
-                id,
-                text,
-                interval_minutes,
-                photo_file_id,
-                button_text,
-                button_url
-            FROM schedules
-            WHERE enabled=1 AND next_run<=?
-            ORDER BY next_run
-        """, (time.time(),))
-        return cur.fetchall()
-
-
-def set_next_run(schedule_id, seconds):
-    with closing(connect_db()) as con:
-        con.execute("""
-            UPDATE schedules
-            SET next_run=?
-            WHERE id=?
-        """, (
-            time.time() + seconds,
-            schedule_id,
-        ))
-        con.commit()
-
-
-# ==================================================
-# КЛАВИАТУРЫ
-# ==================================================
+# -------------------- КЛАВИАТУРЫ --------------------
 
 def main_keyboard():
     return ReplyKeyboardMarkup(
         keyboard=[
+            [KeyboardButton(text=BTN_ADD)],
             [
-                KeyboardButton(text="➕ Добавить публикацию"),
-                KeyboardButton(text="📋 Мои публикации"),
-            ],
-            [
-                KeyboardButton(text="🔄 Обновить"),
+                KeyboardButton(text=BTN_LIST),
+                KeyboardButton(text=BTN_REFRESH),
             ],
         ],
         resize_keyboard=True,
@@ -320,119 +176,123 @@ def main_inline_keyboard():
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="➕ Добавить публикацию",
+                    text=BTN_ADD,
                     callback_data="main:add",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="📋 Мои публикации",
+                    text=BTN_LIST,
                     callback_data="main:list",
-                )
-            ],
-            [
+                ),
                 InlineKeyboardButton(
-                    text="🔄 Обновить",
+                    text=BTN_REFRESH,
                     callback_data="main:refresh",
-                )
+                ),
             ],
         ]
     )
 
 
-def schedule_keyboard(schedule_id, enabled):
+def cancel_keyboard():
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=BTN_CANCEL)]],
+        resize_keyboard=True,
+    )
+
+
+def publication_keyboard(row):
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✏️ Редактировать",
-                    callback_data=f"editmenu:{schedule_id}",
+                    text=row["button_text"],
+                    url=row["button_url"],
+                )
+            ]
+        ]
+    )
+
+
+def schedule_menu(publication_id, active):
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✏️ Изменить",
+                    callback_data=f"pub:edit:{publication_id}",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="⏸ Приостановить" if enabled
-                    else "▶️ Возобновить",
-                    callback_data=f"toggle:{schedule_id}",
-                ),
+                    text="⏸ Пауза" if active else "▶️ Возобновить",
+                    callback_data=f"pub:toggle:{publication_id}",
+                )
+            ],
+            [
                 InlineKeyboardButton(
                     text="🗑 Удалить",
-                    callback_data=f"delete:{schedule_id}",
-                ),
+                    callback_data=f"pub:delete:{publication_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ К списку",
+                    callback_data="main:list",
+                )
             ],
         ]
     )
 
 
-def edit_keyboard(schedule_id):
+def edit_menu(publication_id):
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="🖼 Фото",
-                    callback_data=f"edit:{schedule_id}:photo",
-                ),
-                InlineKeyboardButton(
-                    text="📝 Текст",
-                    callback_data=f"edit:{schedule_id}:text",
-                ),
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🔘 Название кнопки",
-                    callback_data=f"edit:{schedule_id}:button_text",
+                    callback_data=f"field:photo:{publication_id}",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🔗 Ссылка",
-                    callback_data=f"edit:{schedule_id}:button_url",
-                ),
+                    text="📝 Текст",
+                    callback_data=f"field:text:{publication_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔘 Название кнопки",
+                    callback_data=f"field:button_text:{publication_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🔗 Ссылка кнопки",
+                    callback_data=f"field:button_url:{publication_id}",
+                )
+            ],
+            [
                 InlineKeyboardButton(
                     text="⏱ Интервал",
-                    callback_data=f"edit:{schedule_id}:interval_minutes",
-                ),
+                    callback_data=f"field:interval:{publication_id}",
+                )
             ],
             [
                 InlineKeyboardButton(
                     text="⬅️ Назад",
-                    callback_data=f"back:{schedule_id}",
+                    callback_data=f"pub:open:{publication_id}",
                 )
             ],
         ]
     )
 
 
-# ==================================================
-# СОСТОЯНИЯ
-# ==================================================
-
-class AddForm(StatesGroup):
-    photo = State()
-    text = State()
-    button_text = State()
-    button_url = State()
-    interval = State()
-
-
-class EditForm(StatesGroup):
-    value = State()
-
-
-# ==================================================
-# ТЕКСТЫ И ПРОВЕРКИ
-# ==================================================
-
-WELCOME = (
-    "Привет! Это бот повторяющихся публикаций.\n\n"
-    "Можно добавлять фото, текст и кнопку со ссылкой.\n\n"
-    "Выбери нужное действие:"
-)
-
+# -------------------- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ --------------------
 
 def valid_url(value):
     try:
-        parsed = urlparse(value)
+        parsed = urlparse(value.strip())
         return (
             parsed.scheme in ("http", "https")
             and bool(parsed.netloc)
@@ -441,68 +301,235 @@ def valid_url(value):
         return False
 
 
-async def check_owner_message(message: Message):
-    if not is_owner(message.from_user.id):
-        await message.answer(
-            "У тебя пока нет доступа к управлению.\n\n"
-            "Сначала привяжи группу командой /bind "
-            "от имени администратора группы."
+def get_bound_chat(owner_id):
+    with db() as conn:
+        return conn.execute(
+            "SELECT * FROM settings WHERE owner_id=?",
+            (owner_id,),
+        ).fetchone()
+
+
+def get_publication(owner_id, publication_id):
+    with db() as conn:
+        return conn.execute(
+            """
+            SELECT * FROM schedules
+            WHERE id=? AND owner_id=?
+            """,
+            (publication_id, owner_id),
+        ).fetchone()
+
+
+def make_publication_text(user_text):
+    """
+    Рекламный блок добавляется автоматически.
+    Пользовательские настройки не могут его отключить.
+    """
+    safe_text = escape(user_text or "")
+    ad = f'<a href="{AD_URL}">{AD_TEXT}</a>'
+
+    if safe_text.strip():
+        return f"{safe_text}\n\n{ad}"
+
+    return ad
+
+
+async def send_publication(row):
+    full_text = make_publication_text(row["text"])
+
+    markup = None
+    if row["button_text"] and row["button_url"]:
+        markup = publication_keyboard(row)
+
+    if row["photo_file_id"]:
+        if len(full_text) > 1024:
+            raise ValueError(
+                "Подпись к фото вместе с рекламой превышает лимит Telegram."
+            )
+
+        await bot.send_photo(
+            chat_id=row["chat_id"],
+            photo=row["photo_file_id"],
+            caption=full_text,
+            reply_markup=markup,
         )
-        return False
+    else:
+        if len(full_text) > 4096:
+            raise ValueError(
+                "Текст вместе с рекламой превышает лимит Telegram."
+            )
 
-    return True
-
-
-async def check_owner_callback(callback: CallbackQuery):
-    if not is_owner(callback.from_user.id):
-        await callback.answer(
-            "У тебя нет доступа.",
-            show_alert=True,
+        await bot.send_message(
+            chat_id=row["chat_id"],
+            text=full_text,
+            reply_markup=markup,
+            disable_web_page_preview=True,
         )
-        return False
-
-    return True
 
 
-# ==================================================
-# ГЛАВНОЕ МЕНЮ
-# ==================================================
-
-async def show_start(message: Message):
-    # Обычная клавиатура снизу.
+async def show_start(message):
+    # Reply-клавиатура устанавливается отдельным сообщением.
     await message.answer(
-        "Кнопки управления также доступны внизу экрана 👇",
+        "Клавиатура управления включена.",
         reply_markup=main_keyboard(),
     )
 
-    # Приветствие с INLINE-кнопками прямо под текстом.
+    # Приветствие и inline-кнопки — отдельное сообщение.
     await message.answer(
         WELCOME,
         reply_markup=main_inline_keyboard(),
     )
 
 
-@dp.message(CommandStart())
+async def begin_add(message, state):
+    bound = get_bound_chat(message.from_user.id)
+
+    if not bound or not bound["chat_id"]:
+        await message.answer(
+            "Сначала добавь бота в свою группу и отправь там "
+            "команду /bind от имени администратора."
+        )
+        return
+
+    await state.clear()
+    await state.set_state(CreatePublication.photo)
+
+    await message.answer(
+        "Отправь фото для публикации или нажми «Пропустить».",
+        reply_markup=cancel_keyboard(),
+    )
+
+
+async def show_list(target, owner_id):
+    with db() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM schedules
+            WHERE owner_id=?
+            ORDER BY id DESC
+            """,
+            (owner_id,),
+        ).fetchall()
+
+    if not rows:
+        await target.answer(
+            "У тебя пока нет публикаций. Нажми «➕ Добавить публикацию».",
+            reply_markup=main_keyboard(),
+        )
+        return
+
+    await target.answer("📋 <b>Твои публикации:</b>")
+
+    for row in rows:
+        status = "🟢 Активна" if row["active"] else "⏸ На паузе"
+        photo = "есть" if row["photo_file_id"] else "нет"
+
+        await target.answer(
+            f"<b>Публикация №{row['id']}</b>\n"
+            f"Чат: <code>{row['chat_id']}</code>\n"
+            f"Статус: {status}\n"
+            f"Фото: {photo}\n"
+            f"Интервал: {row['interval_minutes']} мин.",
+            reply_markup=schedule_menu(
+                row["id"],
+                bool(row["active"]),
+            ),
+        )
+
+
+# -------------------- START И ПРИВЯЗКА ГРУППЫ --------------------
+
+@dp.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     await show_start(message)
 
 
-@dp.message(Command("help"))
-async def cmd_help(message: Message):
-    await message.answer(
-        "Команды бота:\n\n"
-        "/start — открыть меню\n"
-        "/bind — привязать группу\n"
-        "/add — добавить публикацию\n"
-        "/list — мои публикации\n"
-        "/cancel — отменить действие",
-        reply_markup=main_keyboard(),
+@dp.message(Command("bind"))
+async def bind_group(message: Message):
+    if message.chat.type == ChatType.PRIVATE:
+        await message.answer(
+            "Команду /bind нужно отправить непосредственно в группе."
+        )
+        return
+
+    member = await bot.get_chat_member(
+        message.chat.id,
+        message.from_user.id,
+    )
+
+    if member.status not in ("administrator", "creator"):
+        await message.reply(
+            "Привязать группу может только её администратор."
+        )
+        return
+
+    title = message.chat.title or str(message.chat.id)
+
+    with db() as conn:
+        conn.execute(
+            """
+            INSERT INTO settings(
+                owner_id, chat_id, chat_title, updated_at
+            )
+            VALUES(?,?,?,?)
+            ON CONFLICT(owner_id) DO UPDATE SET
+                chat_id=excluded.chat_id,
+                chat_title=excluded.chat_title,
+                updated_at=excluded.updated_at
+            """,
+            (
+                message.from_user.id,
+                message.chat.id,
+                title,
+                now_iso(),
+            ),
+        )
+        conn.commit()
+
+    await message.reply(
+        "✅ Группа привязана!\n"
+        "Теперь открой личный чат с ботом и настрой публикации."
     )
 
 
-@dp.message(Command("cancel"))
-async def cmd_cancel(message: Message, state: FSMContext):
+# -------------------- ГЛАВНОЕ МЕНЮ --------------------
+
+@dp.message(F.chat.type == ChatType.PRIVATE, F.text == BTN_ADD)
+async def reply_add(message: Message, state: FSMContext):
+    await begin_add(message, state)
+
+
+@dp.callback_query(F.data == "main:add")
+async def inline_add(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await begin_add(callback.message, state)
+
+
+@dp.message(F.chat.type == ChatType.PRIVATE, F.text == BTN_LIST)
+async def reply_list(message: Message):
+    await show_list(message, message.from_user.id)
+
+
+@dp.callback_query(F.data == "main:list")
+async def inline_list(callback: CallbackQuery):
+    await callback.answer()
+    await show_list(callback.message, callback.from_user.id)
+
+
+@dp.message(F.chat.type == ChatType.PRIVATE, F.text == BTN_REFRESH)
+async def reply_refresh(message: Message):
+    await show_start(message)
+
+
+@dp.callback_query(F.data == "main:refresh")
+async def inline_refresh(callback: CallbackQuery):
+    await callback.answer("Обновлено")
+    await show_start(callback.message)
+
+
+@dp.message(F.chat.type == ChatType.PRIVATE, F.text == BTN_CANCEL)
+async def cancel_action(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "Действие отменено.",
@@ -510,457 +537,371 @@ async def cmd_cancel(message: Message, state: FSMContext):
     )
 
 
-# ==================================================
-# ПРИВЯЗКА ГРУППЫ
-# ==================================================
+# -------------------- СОЗДАНИЕ ПУБЛИКАЦИИ --------------------
 
-@dp.message(Command("bind"))
-async def cmd_bind(message: Message):
-    if message.chat.type not in (
-        ChatType.GROUP,
-        ChatType.SUPERGROUP,
-    ):
-        await message.answer(
-            "Команду /bind нужно отправить непосредственно в группе."
-        )
-        return
-
-    try:
-        member = await bot.get_chat_member(
-            message.chat.id,
-            message.from_user.id,
-        )
-    except Exception:
-        await message.answer(
-            "Не удалось проверить права администратора."
-        )
-        return
-
-    if member.status not in ("administrator", "creator"):
-        await message.answer(
-            "Привязать группу может только администратор."
-        )
-        return
-
-    save_group(
-        message.chat.id,
-        message.chat.title or "Telegram группа",
-        message.from_user.id,
-    )
-
-    await message.answer(
-        "✅ Группа успешно привязана!\n\n"
-        "Теперь открой личный чат с ботом и нажми /start."
-    )
-
-
-# ==================================================
-# ДОБАВЛЕНИЕ ПУБЛИКАЦИИ
-# ==================================================
-
-async def start_add(message: Message, state: FSMContext):
-    if not await check_owner_message(message):
-        return
-
-    await state.clear()
-    await state.set_state(AddForm.photo)
-
-    await message.answer(
-        "Отправь фото для публикации.\n\n"
-        "Если фото не нужно, напиши «Пропустить»."
-    )
-
-
-@dp.message(Command("add"))
-async def cmd_add(message: Message, state: FSMContext):
-    await start_add(message, state)
-
-
-@dp.message(F.text == "➕ Добавить публикацию")
-async def reply_add(message: Message, state: FSMContext):
-    await start_add(message, state)
-
-
-@dp.callback_query(F.data == "main:add")
-async def inline_add(callback: CallbackQuery, state: FSMContext):
-    await callback.answer()
-
-    if not await check_owner_callback(callback):
-        return
-
-    await state.clear()
-    await state.set_state(AddForm.photo)
-
-    await callback.message.answer(
-        "Отправь фото для публикации.\n\n"
-        "Если фото не нужно, напиши «Пропустить»."
-    )
-
-
-@dp.message(AddForm.photo)
-async def add_photo(message: Message, state: FSMContext):
+@dp.message(CreatePublication.photo, F.chat.type == ChatType.PRIVATE)
+async def create_photo(message: Message, state: FSMContext):
     if message.photo:
-        photo = message.photo[-1].file_id
-    elif message.text and message.text.lower() in (
-        "пропустить",
-        "/skip",
+        await state.update_data(
+            photo_file_id=message.photo[-1].file_id
+        )
+    elif (
+        message.text
+        and message.text.strip().lower() in ("пропустить", "/skip")
     ):
-        photo = None
+        await state.update_data(photo_file_id=None)
     else:
         await message.answer(
-            "Отправь фотографию или напиши «Пропустить»."
+            "Отправь фотографию или нажми «Пропустить»."
         )
         return
 
-    await state.update_data(photo=photo)
-    await state.set_state(AddForm.text)
-
+    await state.set_state(CreatePublication.text)
     await message.answer("Теперь отправь текст публикации.")
 
 
-@dp.message(AddForm.text)
-async def add_text(message: Message, state: FSMContext):
-    if not message.text:
+@dp.message(CreatePublication.text, F.chat.type == ChatType.PRIVATE)
+async def create_text(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip():
         await message.answer("Отправь текст обычным сообщением.")
         return
 
-    if len(message.text) > 1024:
+    data = await state.get_data()
+    max_length = 850 if data.get("photo_file_id") else 3900
+
+    if len(message.text.strip()) > max_length:
         await message.answer(
-            "Текст слишком длинный. Максимум 1024 символа."
+            f"Текст слишком длинный. Максимум {max_length} символов."
         )
         return
 
-    await state.update_data(text=message.text)
-    await state.set_state(AddForm.button_text)
+    await state.update_data(text=message.text.strip())
+    await state.set_state(CreatePublication.button_text)
 
     await message.answer(
-        "Напиши название inline-кнопки.\n"
-        "Например: Открыть канал"
+        "Напиши название своей кнопки.\n"
+        "Например: Открыть сайт"
     )
 
 
-@dp.message(AddForm.button_text)
-async def add_button_text(message: Message, state: FSMContext):
-    if not message.text or len(message.text) > 64:
+@dp.message(CreatePublication.button_text, F.chat.type == ChatType.PRIVATE)
+async def create_button_text(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip():
+        await message.answer("Напиши название кнопки.")
+        return
+
+    await state.update_data(
+        button_text=message.text.strip()[:64]
+    )
+
+    await state.set_state(CreatePublication.button_url)
+    await message.answer(
+        "Отправь ссылку для своей кнопки. "
+        "Она должна начинаться с https:// или http://."
+    )
+
+
+@dp.message(CreatePublication.button_url, F.chat.type == ChatType.PRIVATE)
+async def create_button_url(message: Message, state: FSMContext):
+    if not message.text or not valid_url(message.text):
         await message.answer(
-            "Название кнопки должно содержать до 64 символов."
+            "Неверная ссылка. Отправь ссылку с https:// или http://."
         )
         return
 
-    await state.update_data(button_text=message.text)
-    await state.set_state(AddForm.button_url)
+    await state.update_data(button_url=message.text.strip())
+    await state.set_state(CreatePublication.interval)
 
     await message.answer(
-        "Теперь отправь ссылку, которая будет открываться "
-        "при нажатии на кнопку.\n\n"
-        "Ссылка должна начинаться с https:// или http://"
+        "Через сколько минут повторять публикацию?\n"
+        "Например: 30, 60 или 120."
     )
 
 
-@dp.message(AddForm.button_url)
-async def add_button_url(message: Message, state: FSMContext):
-    url = (message.text or "").strip()
-
-    if not valid_url(url):
-        await message.answer(
-            "Это не похоже на корректную ссылку. "
-            "Отправь ссылку с https:// или http://"
-        )
-        return
-
-    await state.update_data(button_url=url)
-    await state.set_state(AddForm.interval)
-
-    await message.answer(
-        "Через сколько минут повторять публикацию?\n\n"
-        "Например: 30"
-    )
-
-
-@dp.message(AddForm.interval)
-async def add_interval(message: Message, state: FSMContext):
+@dp.message(CreatePublication.interval, F.chat.type == ChatType.PRIVATE)
+async def create_interval(message: Message, state: FSMContext):
     try:
-        interval = int((message.text or "").strip())
-        if interval < 1 or interval > 525600:
+        minutes = int((message.text or "").strip())
+        if minutes < 1 or minutes > 525600:
             raise ValueError
     except ValueError:
         await message.answer(
-            "Введи целое число от 1 до 525600 минут."
+            "Укажи целое число минут от 1 до 525600."
         )
         return
 
     data = await state.get_data()
+    bound = get_bound_chat(message.from_user.id)
 
-    schedule_id = add_schedule(
-        text=data["text"],
-        interval=interval,
-        photo=data.get("photo"),
-        button_text=data["button_text"],
-        button_url=data["button_url"],
-    )
+    if not bound or not bound["chat_id"]:
+        await state.clear()
+        await message.answer(
+            "Группа не привязана. Снова отправь /bind в своей группе."
+        )
+        return
+
+    now = datetime.now(timezone.utc)
+    first_run = now + timedelta(minutes=minutes)
+
+    with db() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO schedules(
+                owner_id,
+                chat_id,
+                photo_file_id,
+                text,
+                button_text,
+                button_url,
+                interval_minutes,
+                next_run,
+                active,
+                created_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,1,?)
+            """,
+            (
+                message.from_user.id,
+                bound["chat_id"],
+                data.get("photo_file_id"),
+                data["text"],
+                data["button_text"],
+                data["button_url"],
+                minutes,
+                first_run.isoformat(),
+                now.isoformat(),
+            ),
+        )
+        publication_id = cursor.lastrowid
+        conn.commit()
 
     await state.clear()
 
     await message.answer(
-        f"✅ Публикация №{schedule_id} добавлена!\n\n"
-        f"Интервал: {interval} минут.\n"
-        "Первая отправка произойдёт после указанного интервала.",
+        f"✅ Публикация №{publication_id} создана!\n\n"
+        f"Первый выход: через {minutes} мин.\n"
+        f"Повторение: каждые {minutes} мин.\n\n"
+        f"Реклама Y-FETISH будет добавляться автоматически.",
         reply_markup=main_keyboard(),
     )
 
 
-# ==================================================
-# МОИ ПУБЛИКАЦИИ
-# ==================================================
+# -------------------- ОТКРЫТИЕ ПУБЛИКАЦИИ --------------------
 
-async def show_schedules(message: Message):
-    schedules = get_schedules()
+@dp.callback_query(F.data.startswith("pub:open:"))
+async def open_publication(callback: CallbackQuery):
+    publication_id = int(callback.data.split(":")[2])
 
-    if not schedules:
-        await message.answer("Пока нет ни одной публикации.")
-        return
-
-    await message.answer(
-        f"📋 Всего публикаций: {len(schedules)}"
+    row = get_publication(
+        callback.from_user.id,
+        publication_id,
     )
 
-    for item in schedules:
-        (
-            sid,
-            text,
-            interval,
-            next_run,
-            enabled,
-            photo,
-            button_text,
-            button_url,
-        ) = item
-
-        status = "🟢 Активна" if enabled else "⏸ Приостановлена"
-        preview = text[:500] if text else "(без текста)"
-
-        info = (
-            f"Публикация №{sid}\n"
-            f"{status}\n"
-            f"Интервал: {interval} мин.\n"
-            f"Фото: {'есть' if photo else 'нет'}\n"
-            f"Текст: {preview}\n"
-            f"Кнопка: {button_text or 'нет'}\n"
-            f"Ссылка: {button_url or 'нет'}"
-        )
-
-        await message.answer(
-            info,
-            reply_markup=schedule_keyboard(sid, enabled),
-        )
-
-
-@dp.message(Command("list"))
-async def cmd_list(message: Message):
-    if not await check_owner_message(message):
-        return
-
-    await show_schedules(message)
-
-
-@dp.message(F.text == "📋 Мои публикации")
-async def reply_list(message: Message):
-    if not await check_owner_message(message):
-        return
-
-    await show_schedules(message)
-
-
-@dp.callback_query(F.data == "main:list")
-async def inline_list(callback: CallbackQuery):
-    await callback.answer()
-
-    if not await check_owner_callback(callback):
-        return
-
-    await show_schedules(callback.message)
-
-
-@dp.message(F.text == "🔄 Обновить")
-async def reply_refresh(message: Message):
-    await show_start(message)
-
-
-@dp.callback_query(F.data == "main:refresh")
-async def inline_refresh(callback: CallbackQuery):
-    await callback.answer("Меню обновлено.")
-
-    if not await check_owner_callback(callback):
-        return
-
-    await show_start(callback.message)
-
-
-# ==================================================
-# ПАУЗА И ВОЗОБНОВЛЕНИЕ
-# ==================================================
-
-@dp.callback_query(F.data.startswith("toggle:"))
-async def callback_toggle(callback: CallbackQuery):
-    if not await check_owner_callback(callback):
-        return
-
-    schedule_id = int(callback.data.split(":")[1])
-    item = get_schedule(schedule_id)
-
-    if not item:
+    if not row:
         await callback.answer(
             "Публикация не найдена.",
             show_alert=True,
         )
         return
 
-    new_enabled = 0 if item[4] else 1
-    set_enabled(schedule_id, new_enabled)
+    await callback.answer()
+
+    status = "Активна" if row["active"] else "На паузе"
+
+    await callback.message.answer(
+        f"<b>Публикация №{publication_id}</b>\n"
+        f"Статус: {status}\n"
+        f"Интервал: {row['interval_minutes']} мин.\n"
+        f"Фото: {'есть' if row['photo_file_id'] else 'нет'}\n\n"
+        f"<b>Текст:</b>\n{escape(row['text'])}\n\n"
+        f"<b>Кнопка:</b> {escape(row['button_text'])}\n"
+        f"<b>Ссылка:</b> {escape(row['button_url'])}\n\n"
+        f"<i>Реклама Y-FETISH добавляется автоматически "
+        f"и не отключается в настройках.</i>",
+        reply_markup=schedule_menu(
+            publication_id,
+            bool(row["active"]),
+        ),
+    )
+
+
+# -------------------- ПАУЗА И ВОЗОБНОВЛЕНИЕ --------------------
+
+@dp.callback_query(F.data.startswith("pub:toggle:"))
+async def toggle_publication(callback: CallbackQuery):
+    publication_id = int(callback.data.split(":")[2])
+
+    row = get_publication(
+        callback.from_user.id,
+        publication_id,
+    )
+
+    if not row:
+        await callback.answer(
+            "Публикация не найдена.",
+            show_alert=True,
+        )
+        return
+
+    new_active = 0 if row["active"] else 1
+
+    next_run = (
+        datetime.now(timezone.utc)
+        + timedelta(minutes=row["interval_minutes"])
+    ).isoformat()
+
+    with db() as conn:
+        conn.execute(
+            """
+            UPDATE schedules
+            SET active=?, next_run=?
+            WHERE id=? AND owner_id=?
+            """,
+            (
+                new_active,
+                next_run,
+                publication_id,
+                callback.from_user.id,
+            ),
+        )
+        conn.commit()
 
     await callback.answer(
-        "Публикация приостановлена."
-        if not new_enabled
+        "Публикация на паузе."
+        if not new_active
         else "Публикация возобновлена."
     )
 
     await callback.message.answer(
-        f"Публикация №{schedule_id}: "
-        f"{'приостановлена' if not new_enabled else 'возобновлена'}.",
-        reply_markup=schedule_keyboard(
-            schedule_id,
-            new_enabled,
+        f"Публикация №{publication_id}: "
+        f"{'⏸ на паузе' if not new_active else '▶️ возобновлена'}.",
+        reply_markup=schedule_menu(
+            publication_id,
+            bool(new_active),
         ),
     )
 
 
-# ==================================================
-# УДАЛЕНИЕ
-# ==================================================
+# -------------------- УДАЛЕНИЕ --------------------
 
-@dp.callback_query(F.data.startswith("delete:"))
-async def callback_delete(callback: CallbackQuery):
-    if not await check_owner_callback(callback):
-        return
+@dp.callback_query(F.data.startswith("pub:delete:"))
+async def delete_publication(callback: CallbackQuery):
+    publication_id = int(callback.data.split(":")[2])
 
-    schedule_id = int(callback.data.split(":")[1])
-
-    if not get_schedule(schedule_id):
-        await callback.answer(
-            "Публикация уже удалена.",
-            show_alert=True,
-        )
-        return
-
-    delete_schedule(schedule_id)
-
-    await callback.answer("Публикация удалена.")
-
-    await callback.message.edit_text(
-        f"🗑 Публикация №{schedule_id} удалена."
+    row = get_publication(
+        callback.from_user.id,
+        publication_id,
     )
 
-
-# ==================================================
-# РЕДАКТИРОВАНИЕ
-# ==================================================
-
-@dp.callback_query(F.data.startswith("editmenu:"))
-async def callback_edit_menu(callback: CallbackQuery):
-    if not await check_owner_callback(callback):
-        return
-
-    schedule_id = int(callback.data.split(":")[1])
-    item = get_schedule(schedule_id)
-
-    await callback.answer()
-
-    if not item:
-        await callback.message.answer("Публикация не найдена.")
-        return
-
-    await callback.message.answer(
-        f"Редактирование публикации №{schedule_id}.\n"
-        "Выбери, что изменить:",
-        reply_markup=edit_keyboard(schedule_id),
-    )
-
-
-@dp.callback_query(F.data.startswith("back:"))
-async def callback_back(callback: CallbackQuery):
-    if not await check_owner_callback(callback):
-        return
-
-    schedule_id = int(callback.data.split(":")[1])
-    item = get_schedule(schedule_id)
-
-    await callback.answer()
-
-    if not item:
-        await callback.message.answer("Публикация не найдена.")
-        return
-
-    await callback.message.answer(
-        f"Публикация №{schedule_id}",
-        reply_markup=schedule_keyboard(schedule_id, item[4]),
-    )
-
-
-@dp.callback_query(F.data.startswith("edit:"))
-async def callback_edit_field(
-    callback: CallbackQuery,
-    state: FSMContext,
-):
-    if not await check_owner_callback(callback):
-        return
-
-    _, sid, field = callback.data.split(":")
-    schedule_id = int(sid)
-
-    labels = {
-        "photo": (
-            "Отправь новое фото.\n"
-            "Чтобы удалить фото, напиши /skip."
-        ),
-        "text": "Отправь новый текст публикации (до 1024 символов).",
-        "button_text": "Отправь новое название кнопки.",
-        "button_url": "Отправь новую ссылку http:// или https://.",
-        "interval_minutes": "Отправь новый интервал в минутах.",
-    }
-
-    if field not in labels:
-        await callback.answer(
-            "Неизвестное поле.",
-            show_alert=True,
-        )
-        return
-
-    if not get_schedule(schedule_id):
+    if not row:
         await callback.answer(
             "Публикация не найдена.",
             show_alert=True,
         )
         return
 
-    await state.clear()
-    await state.set_state(EditForm.value)
-    await state.update_data(
-        schedule_id=schedule_id,
-        field=field,
+    with db() as conn:
+        conn.execute(
+            """
+            DELETE FROM schedules
+            WHERE id=? AND owner_id=?
+            """,
+            (publication_id, callback.from_user.id),
+        )
+        conn.commit()
+
+    await callback.answer("Удалено")
+    await callback.message.answer(
+        f"🗑 Публикация №{publication_id} удалена."
     )
 
+
+# -------------------- РЕДАКТИРОВАНИЕ --------------------
+
+@dp.callback_query(F.data.startswith("pub:edit:"))
+async def edit_publication(callback: CallbackQuery):
+    publication_id = int(callback.data.split(":")[2])
+
+    row = get_publication(
+        callback.from_user.id,
+        publication_id,
+    )
+
+    if not row:
+        await callback.answer(
+            "Публикация не найдена.",
+            show_alert=True,
+        )
+        return
+
     await callback.answer()
-    await callback.message.answer(labels[field])
+
+    await callback.message.answer(
+        f"Что изменить в публикации №{publication_id}?",
+        reply_markup=edit_menu(publication_id),
+    )
 
 
-@dp.message(EditForm.value)
-async def edit_value(message: Message, state: FSMContext):
+@dp.callback_query(F.data.startswith("field:"))
+async def choose_edit_field(
+    callback: CallbackQuery,
+    state: FSMContext,
+):
+    _, field, raw_id = callback.data.split(":")
+    publication_id = int(raw_id)
+
+    row = get_publication(
+        callback.from_user.id,
+        publication_id,
+    )
+
+    if not row:
+        await callback.answer(
+            "Публикация не найдена.",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer()
+    await state.clear()
+
+    await state.update_data(
+        edit_id=publication_id,
+        edit_field=field,
+    )
+
+    await state.set_state(EditPublication.value)
+
+    prompts = {
+        "photo": "Отправь новое фото или напиши «удалить», чтобы убрать фото.",
+        "text": "Отправь новый текст публикации.",
+        "button_text": "Отправь новое название кнопки.",
+        "button_url": "Отправь новую ссылку кнопки.",
+        "interval": "Укажи новый интервал в минутах.",
+    }
+
+    await callback.message.answer(
+        prompts[field],
+        reply_markup=cancel_keyboard(),
+    )
+
+
+@dp.message(EditPublication.value, F.chat.type == ChatType.PRIVATE)
+async def save_edit_value(
+    message: Message,
+    state: FSMContext,
+):
     data = await state.get_data()
 
-    schedule_id = data["schedule_id"]
-    field = data["field"]
+    publication_id = data.get("edit_id")
+    field = data.get("edit_field")
 
-    if not get_schedule(schedule_id):
+    row = get_publication(
+        message.from_user.id,
+        publication_id,
+    )
+
+    if not row:
         await state.clear()
         await message.answer("Публикация не найдена.")
         return
@@ -968,181 +909,182 @@ async def edit_value(message: Message, state: FSMContext):
     if field == "photo":
         if message.photo:
             value = message.photo[-1].file_id
-        elif message.text and message.text.lower() in (
-            "/skip",
-            "удалить",
+        elif (
+            message.text
+            and message.text.strip().lower() in ("удалить", "remove")
         ):
             value = None
         else:
             await message.answer(
-                "Отправь фото или напиши /skip."
+                "Отправь фото или напиши «удалить»."
             )
             return
 
-        update_field(
-            schedule_id,
-            "photo_file_id",
-            value,
-        )
+        column = "photo_file_id"
 
     elif field == "text":
-        if not message.text:
-            await message.answer("Отправь текст.")
+        if not message.text or not message.text.strip():
+            await message.answer("Отправь новый текст.")
             return
 
-        if len(message.text) > 1024:
+        max_length = 850 if row["photo_file_id"] else 3900
+
+        if len(message.text.strip()) > max_length:
             await message.answer(
-                "Максимум 1024 символа."
+                f"Слишком длинный текст. Максимум {max_length} символов."
             )
             return
 
-        update_field(
-            schedule_id,
-            "text",
-            message.text,
-        )
+        value = message.text.strip()
+        column = "text"
 
     elif field == "button_text":
-        if not message.text or len(message.text) > 64:
-            await message.answer(
-                "Название кнопки должно содержать до 64 символов."
-            )
+        if not message.text or not message.text.strip():
+            await message.answer("Отправь название кнопки.")
             return
 
-        update_field(
-            schedule_id,
-            "button_text",
-            message.text,
-        )
+        value = message.text.strip()[:64]
+        column = "button_text"
 
     elif field == "button_url":
-        value = (message.text or "").strip()
-
-        if not valid_url(value):
+        if not message.text or not valid_url(message.text):
             await message.answer(
-                "Ссылка должна начинаться с http:// или https://"
+                "Отправь корректную ссылку с http:// или https://."
             )
             return
 
-        update_field(
-            schedule_id,
-            "button_url",
-            value,
-        )
+        value = message.text.strip()
+        column = "button_url"
 
-    elif field == "interval_minutes":
+    elif field == "interval":
         try:
             value = int((message.text or "").strip())
             if value < 1 or value > 525600:
                 raise ValueError
         except ValueError:
             await message.answer(
-                "Введи число от 1 до 525600."
+                "Укажи целое число минут от 1 до 525600."
             )
             return
 
-        update_field(
-            schedule_id,
-            "interval_minutes",
-            value,
-        )
+        column = "interval_minutes"
+
+    else:
+        await state.clear()
+        return
+
+    with db() as conn:
+        if field == "interval":
+            next_run = (
+                datetime.now(timezone.utc)
+                + timedelta(minutes=value)
+            ).isoformat()
+
+            conn.execute(
+                f"""
+                UPDATE schedules
+                SET {column}=?, next_run=?
+                WHERE id=? AND owner_id=?
+                """,
+                (
+                    value,
+                    next_run,
+                    publication_id,
+                    message.from_user.id,
+                ),
+            )
+        else:
+            conn.execute(
+                f"""
+                UPDATE schedules
+                SET {column}=?
+                WHERE id=? AND owner_id=?
+                """,
+                (
+                    value,
+                    publication_id,
+                    message.from_user.id,
+                ),
+            )
+
+        conn.commit()
 
     await state.clear()
 
     await message.answer(
-        f"✅ Публикация №{schedule_id} обновлена.",
+        f"✅ Публикация №{publication_id} обновлена.",
         reply_markup=main_keyboard(),
     )
 
-
-# ==================================================
-# ОТПРАВКА ПОВТОРЯЮЩИХСЯ ПУБЛИКАЦИЙ
-# ==================================================
-
-async def send_publication(
-    chat_id,
-    text,
-    photo_file_id,
-    button_text,
-    button_url,
-):
-    keyboard = None
-
-    if button_text and button_url:
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text=button_text,
-                        url=button_url,
-                    )
-                ]
-            ]
-        )
-
-    if photo_file_id:
-        await bot.send_photo(
-            chat_id=chat_id,
-            photo=photo_file_id,
-            caption=text,
-            reply_markup=keyboard,
-        )
-    else:
-        await bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=keyboard,
-        )
+    await message.answer(
+        "Можно изменить ещё один параметр:",
+        reply_markup=edit_menu(publication_id),
+    )
 
 
-async def scheduler():
+# -------------------- ПЛАНИРОВЩИК --------------------
+
+async def scheduler_loop():
     while True:
         try:
-            settings = get_settings()
-            chat_id = settings[0] if settings else None
+            current = datetime.now(timezone.utc)
 
-            if chat_id:
-                due_items = get_due_schedules()
+            with db() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT *
+                    FROM schedules
+                    WHERE active=1
+                      AND next_run IS NOT NULL
+                    ORDER BY next_run ASC
+                    LIMIT 50
+                    """
+                ).fetchall()
 
-                for item in due_items:
-                    (
-                        schedule_id,
-                        text,
-                        interval,
-                        photo,
-                        button_text,
-                        button_url,
-                    ) = item
+            for row in rows:
+                if parse_date(row["next_run"]) > current:
+                    continue
 
-                    try:
-                        await send_publication(
-                            chat_id=chat_id,
-                            text=text,
-                            photo_file_id=photo,
-                            button_text=button_text,
-                            button_url=button_url,
+                try:
+                    await send_publication(row)
+
+                    next_run = (
+                        datetime.now(timezone.utc)
+                        + timedelta(minutes=row["interval_minutes"])
+                    ).isoformat()
+
+                    with db() as conn:
+                        conn.execute(
+                            """
+                            UPDATE schedules
+                            SET next_run=?
+                            WHERE id=? AND active=1
+                            """,
+                            (next_run, row["id"]),
                         )
+                        conn.commit()
 
-                        set_next_run(
-                            schedule_id,
-                            interval * 60,
-                        )
+                except Exception:
+                    log.exception(
+                        "Ошибка отправки публикации №%s",
+                        row["id"],
+                    )
 
-                        log.info(
-                            "Публикация %s отправлена",
-                            schedule_id,
-                        )
+                    retry_at = (
+                        datetime.now(timezone.utc)
+                        + timedelta(seconds=60)
+                    ).isoformat()
 
-                    except Exception:
-                        log.exception(
-                            "Ошибка отправки публикации %s",
-                            schedule_id,
+                    with db() as conn:
+                        conn.execute(
+                            """
+                            UPDATE schedules
+                            SET next_run=?
+                            WHERE id=? AND active=1
+                            """,
+                            (retry_at, row["id"]),
                         )
-
-                        set_next_run(
-                            schedule_id,
-                            60,
-                        )
+                        conn.commit()
 
         except Exception:
             log.exception("Ошибка планировщика")
@@ -1150,48 +1092,61 @@ async def scheduler():
         await asyncio.sleep(5)
 
 
-# ==================================================
-# HTTP-СЕРВЕР RENDER
-# ==================================================
+# -------------------- HTTP ДЛЯ RENDER --------------------
+
+async def root(request):
+    return web.Response(
+        text="Telegram bot is running."
+    )
+
 
 async def health(request):
-    return web.Response(text="OK")
+    return web.json_response({
+        "status": "ok",
+        "service": "telegram-recurring-publications-bot",
+    })
 
 
-async def start_web_server():
+async def start_http_server():
     app = web.Application()
 
-    app.router.add_get("/", health)
+    app.router.add_get("/", root)
     app.router.add_get("/health", health)
 
     runner = web.AppRunner(app)
     await runner.setup()
 
+    port = int(os.getenv("PORT", "10000"))
+
     site = web.TCPSite(
         runner,
         "0.0.0.0",
-        PORT,
+        port,
     )
 
     await site.start()
 
-    log.info("HTTP-сервер запущен на порту %s", PORT)
+    log.info("HTTP server started on port %s", port)
 
     return runner
 
 
-# ==================================================
-# ЗАПУСК
-# ==================================================
+# -------------------- ЗАПУСК --------------------
 
 async def main():
     init_db()
 
-    runner = await start_web_server()
-    scheduler_task = asyncio.create_task(scheduler())
+    runner = await start_http_server()
+
+    scheduler_task = asyncio.create_task(
+        scheduler_loop()
+    )
 
     try:
-        log.info("Бот запущен.")
+        await bot.delete_webhook(
+            drop_pending_updates=False
+        )
+
         await dp.start_polling(bot)
 
     finally:
