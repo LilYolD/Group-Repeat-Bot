@@ -1,4 +1,3 @@
-
 import asyncio
 import html
 import logging
@@ -18,21 +17,15 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    Message,
-    InlineKeyboardMarkup,
-    InlineKeyboardButton,
-    ReplyKeyboardMarkup,
-    KeyboardButton,
-    ReplyKeyboardRemove,
+    Message, InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
 )
 from dotenv import load_dotenv
 
 load_dotenv()
-
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DB_PATH = os.getenv("DB_PATH", "bot_data.sqlite3")
 PORT = int(os.getenv("PORT", "10000"))
-
 AD_URL = "https://t.me/Y_FETISH"
 AD_TEXT = "Y-FETISH | ЗНАКОМСТВА | ПОИСК ГОСПОЖИ"
 
@@ -41,7 +34,7 @@ if not BOT_TOKEN:
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 )
 log = logging.getLogger("repeat-publisher")
 
@@ -65,17 +58,10 @@ main_reply_kb = ReplyKeyboardMarkup(
         [KeyboardButton(text=BTN_ADD)],
         [
             KeyboardButton(text=BTN_LIST),
-            KeyboardButton(text=BTN_REFRESH),
+            KeyboardButton(text=BTN_REFRESH)
         ],
     ],
-    resize_keyboard=True,
-)
-
-back_reply_kb = ReplyKeyboardMarkup(
-    keyboard=[
-        [KeyboardButton(text=BTN_BACK)],
-    ],
-    resize_keyboard=True,
+    resize_keyboard=True
 )
 
 
@@ -103,6 +89,10 @@ def db_connect():
         yield conn
     finally:
         conn.close()
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
 
 
 def init_db():
@@ -133,8 +123,8 @@ def init_db():
         """)
 
         columns = {
-            row[1]
-            for row in conn.execute(
+            r[1]
+            for r in conn.execute(
                 "PRAGMA table_info(schedules)"
             ).fetchall()
         }
@@ -149,22 +139,14 @@ def init_db():
                 "ALTER TABLE schedules ADD COLUMN chat_id INTEGER"
             )
 
-        # Добавляем поля для четырёх URL-кнопок.
-        for number in range(1, 5):
-            text_column = f"button{number}_text"
-            url_column = f"button{number}_url"
+        for n in range(1, 5):
+            for suffix in ("text", "url"):
+                col = f"button{n}_{suffix}"
+                if col not in columns:
+                    conn.execute(
+                        f"ALTER TABLE schedules ADD COLUMN {col} TEXT"
+                    )
 
-            if text_column not in columns:
-                conn.execute(
-                    f"ALTER TABLE schedules ADD COLUMN {text_column} TEXT"
-                )
-
-            if url_column not in columns:
-                conn.execute(
-                    f"ALTER TABLE schedules ADD COLUMN {url_column} TEXT"
-                )
-
-        # Переносим старую кнопку в первую позицию.
         conn.execute("""
             UPDATE schedules
             SET button1_text=button_text,
@@ -175,7 +157,7 @@ def init_db():
 
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_schedules_due
-            ON schedules(enabled, next_run)
+            ON schedules(enabled,next_run)
         """)
 
         conn.execute("""
@@ -183,11 +165,32 @@ def init_db():
             ON schedules(owner_id)
         """)
 
+        # Одна последовательная цепочка публикаций на одну группу.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS publication_chains (
+                chat_id INTEGER PRIMARY KEY,
+                owner_id INTEGER NOT NULL,
+                current_message_id INTEGER,
+                next_schedule_id INTEGER,
+                next_run TEXT NOT NULL,
+                pending_delete_id INTEGER
+            )
+        """)
+
+        chain_cols = {
+            r[1]
+            for r in conn.execute(
+                "PRAGMA table_info(publication_chains)"
+            ).fetchall()
+        }
+
+        if "pending_delete_id" not in chain_cols:
+            conn.execute("""
+                ALTER TABLE publication_chains
+                ADD COLUMN pending_delete_id INTEGER
+            """)
+
         conn.commit()
-
-
-def utc_now():
-    return datetime.now(timezone.utc)
 
 
 def get_chat_for_owner(owner_id):
@@ -196,6 +199,7 @@ def get_chat_for_owner(owner_id):
             "SELECT chat_id FROM settings WHERE owner_id=?",
             (owner_id,)
         ).fetchone()
+
         return int(row["chat_id"]) if row else None
 
 
@@ -209,26 +213,18 @@ def get_schedule(schedule_id, owner_id):
 
 def valid_url(value):
     try:
-        parsed = urlparse(value.strip())
-        return (
-            parsed.scheme in ("http", "https")
-            and bool(parsed.netloc)
-        )
+        p = urlparse(value.strip())
+        return p.scheme in ("http", "https") and bool(p.netloc)
     except Exception:
         return False
 
 
 def get_buttons(row):
-    result = []
-
-    for number in range(1, 5):
-        text_value = row[f"button{number}_text"]
-        url_value = row[f"button{number}_url"]
-
-        if text_value and url_value:
-            result.append((text_value, url_value))
-
-    return result
+    return [
+        (row[f"button{n}_text"], row[f"button{n}_url"])
+        for n in range(1, 5)
+        if row[f"button{n}_text"] and row[f"button{n}_url"]
+    ]
 
 
 def publication_keyboard(row):
@@ -239,22 +235,23 @@ def publication_keyboard(row):
 
     keyboard = []
 
-    for index in range(0, len(buttons), 2):
-        keyboard.append([
+    for i in range(0, len(buttons), 2):
+        line = [
             InlineKeyboardButton(
-                text=buttons[index][0],
-                url=buttons[index][1]
+                text=buttons[i][0],
+                url=buttons[i][1]
             )
-            for _ in [0]
-        ])
+        ]
 
-        if index + 1 < len(buttons):
-            keyboard[-1].append(
+        if i + 1 < len(buttons):
+            line.append(
                 InlineKeyboardButton(
-                    text=buttons[index + 1][0],
-                    url=buttons[index + 1][1]
+                    text=buttons[i + 1][0],
+                    url=buttons[i + 1][1]
                 )
             )
+
+        keyboard.append(line)
 
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
@@ -262,23 +259,22 @@ def publication_keyboard(row):
 def format_schedule(row):
     state = "🟢 Включена" if row["enabled"] else "⏸ На паузе"
     photo = "есть" if row["photo_id"] else "нет"
-
     buttons = get_buttons(row)
 
-    if buttons:
-        button_info = "\n".join(
-            f"{i}. {html.escape(text_value)}"
-            for i, (text_value, _) in enumerate(buttons, 1)
+    info = (
+        "\n".join(
+            f"{i}. {html.escape(t)}"
+            for i, (t, _) in enumerate(buttons, 1)
         )
-    else:
-        button_info = "Нет"
+        if buttons else "Нет"
+    )
 
     return (
         f"<b>Публикация №{row['id']}</b>\n"
         f"Статус: {state}\n"
         f"Интервал: {row['interval_minutes']} мин.\n"
         f"Фото: {photo}\n"
-        f"URL-кнопки:\n{button_info}\n\n"
+        f"URL-кнопки:\n{info}\n\n"
         f"{html.escape(row['text'])[:700]}"
     )
 
@@ -290,7 +286,7 @@ def schedule_actions_keyboard(rows):
         sid = row["id"]
 
         keyboard.append([
-            KeyboardButton(text=f"📄 Открыть №{sid}"),
+            KeyboardButton(text=f"📄 Открыть №{sid}")
         ])
 
         keyboard.append([
@@ -301,14 +297,16 @@ def schedule_actions_keyboard(rows):
                     if row["enabled"]
                     else f"▶️ Запустить №{sid}"
                 )
-            ),
+            )
         ])
 
         keyboard.append([
-            KeyboardButton(text=f"🗑 Удалить №{sid}"),
+            KeyboardButton(text=f"🗑 Удалить №{sid}")
         ])
 
-    keyboard.append([KeyboardButton(text=BTN_BACK)])
+    keyboard.append([
+        KeyboardButton(text=BTN_BACK)
+    ])
 
     return ReplyKeyboardMarkup(
         keyboard=keyboard,
@@ -321,20 +319,20 @@ def edit_keyboard():
         keyboard=[
             [
                 KeyboardButton(text="🖼 Фото"),
-                KeyboardButton(text="📝 Текст"),
+                KeyboardButton(text="📝 Текст")
             ],
             [
                 KeyboardButton(text="🔘 Кнопка 1"),
-                KeyboardButton(text="🔘 Кнопка 2"),
+                KeyboardButton(text="🔘 Кнопка 2")
             ],
             [
                 KeyboardButton(text="🔘 Кнопка 3"),
-                KeyboardButton(text="🔘 Кнопка 4"),
+                KeyboardButton(text="🔘 Кнопка 4")
             ],
             [KeyboardButton(text="⏱ Интервал")],
             [KeyboardButton(text=BTN_BACK)],
         ],
-        resize_keyboard=True,
+        resize_keyboard=True
     )
 
 
@@ -375,23 +373,20 @@ async def begin_add(message, state):
         return
 
     await state.clear()
-    await state.update_data(
-        chat_id=chat_id,
-        buttons={}
-    )
+    await state.update_data(chat_id=chat_id, buttons={})
     await state.set_state(AddPublication.photo)
 
-    skip_kb = ReplyKeyboardMarkup(
+    kb = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=BTN_NO_PHOTO)],
-            [KeyboardButton(text=BTN_BACK)],
+            [KeyboardButton(text=BTN_BACK)]
         ],
         resize_keyboard=True
     )
 
     await message.answer(
         "Пришли фото для публикации или нажми «Без фото».",
-        reply_markup=skip_kb
+        reply_markup=kb
     )
 
 
@@ -406,10 +401,10 @@ async def prompt_add_text(message, state):
 async def prompt_add_button(message, state):
     await state.set_state(AddPublication.button_text)
 
-    skip_kb = ReplyKeyboardMarkup(
+    kb = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=BTN_NO_BUTTON)],
-            [KeyboardButton(text=BTN_BACK)],
+            [KeyboardButton(text=BTN_BACK)]
         ],
         resize_keyboard=True
     )
@@ -418,7 +413,7 @@ async def prompt_add_button(message, state):
         "Теперь добавим URL-кнопки.\n\n"
         "Напиши название первой кнопки.\n"
         "Если кнопки не нужны, нажми «Без кнопки».",
-        reply_markup=skip_kb
+        reply_markup=kb
     )
 
 
@@ -435,24 +430,31 @@ async def ask_next_button(message, state, number):
     await state.update_data(current_button=number)
     await state.set_state(AddPublication.button_text)
 
-    skip_kb = ReplyKeyboardMarkup(
+    kb = ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=BTN_NO_BUTTON)],
-            [KeyboardButton(text=BTN_BACK)],
+            [KeyboardButton(text=BTN_BACK)]
         ],
         resize_keyboard=True
     )
 
     await message.answer(
         f"Напиши название кнопки №{number} "
-        f"или нажми «Без кнопки», чтобы закончить.",
-        reply_markup=skip_kb
+        "или нажми «Без кнопки», чтобы закончить.",
+        reply_markup=kb
     )
 
 
-async def save_button_and_continue(message, state, number, text_value, url_value):
+async def save_button_and_continue(
+    message,
+    state,
+    number,
+    text_value,
+    url_value
+):
     data = await state.get_data()
     buttons = data.get("buttons", {})
+
     buttons[str(number)] = {
         "text": text_value,
         "url": url_value
@@ -472,9 +474,8 @@ async def start_handler(message, state):
 
     await message.answer(
         "Привет! Это бот повторяющихся публикаций.\n\n"
-        "Я помогу публиковать сообщения в твоей группе "
-        "по расписанию. Можно добавлять фото, текст "
-        "и до четырёх кнопок со ссылками.\n\n"
+        "Я помогу публиковать сообщения в твоей группе по расписанию. "
+        "Можно добавлять фото, текст и до четырёх кнопок со ссылками.\n\n"
         "Выбери действие в меню внизу.",
         reply_markup=main_reply_kb
     )
@@ -485,8 +486,7 @@ async def help_handler(message):
     await message.answer(
         "Добавь бота в группу и выдай ему необходимые права.\n"
         "Отправь в группе /bind от имени администратора.\n\n"
-        "Затем вернись в личный чат, добавь публикацию "
-        "и задай интервал.\n"
+        "Затем вернись в личный чат, добавь публикацию и задай интервал.\n"
         "Первый пост появится только после указанного интервала.",
         reply_markup=main_reply_kb
     )
@@ -523,20 +523,19 @@ async def bind_handler(message):
         return
 
     with db_connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO settings(owner_id, chat_id, updated_at)
+        conn.execute("""
+            INSERT INTO settings(owner_id,chat_id,updated_at)
             VALUES(?,?,?)
-            ON CONFLICT(owner_id) DO UPDATE SET
+            ON CONFLICT(owner_id)
+            DO UPDATE SET
                 chat_id=excluded.chat_id,
                 updated_at=excluded.updated_at
-            """,
-            (
-                message.from_user.id,
-                message.chat.id,
-                utc_now().isoformat()
-            )
-        )
+        """, (
+            message.from_user.id,
+            message.chat.id,
+            utc_now().isoformat()
+        ))
+
         conn.commit()
 
     await message.reply(
@@ -571,11 +570,13 @@ async def reply_refresh(message):
     )
 
 
-# -------------------- ДОБАВЛЕНИЕ ПУБЛИКАЦИИ --------------------
+# Добавление публикации
 
 @dp.message(AddPublication.photo, F.photo)
 async def add_photo(message, state):
-    await state.update_data(photo_id=message.photo[-1].file_id)
+    await state.update_data(
+        photo_id=message.photo[-1].file_id
+    )
     await prompt_add_text(message, state)
 
 
@@ -595,12 +596,11 @@ async def add_photo_invalid(message):
 @dp.message(AddPublication.text, F.text)
 async def add_text(message, state):
     value = message.text.strip()
+    data = await state.get_data()
 
     if not value:
         await message.answer("Текст не должен быть пустым.")
         return
-
-    data = await state.get_data()
 
     if data.get("photo_id") and len(value) > 900:
         await message.answer(
@@ -639,6 +639,7 @@ async def add_button_text(message, state):
         pending_button_text=value,
         current_button=number
     )
+
     await state.set_state(AddPublication.button_url)
 
     await message.answer(
@@ -660,13 +661,12 @@ async def add_button_url(message, state):
 
     data = await state.get_data()
     number = int(data.get("current_button", 1))
-    text_value = data.get("pending_button_text")
 
     await save_button_and_continue(
         message,
         state,
         number,
-        text_value,
+        data.get("pending_button_text"),
         value
     )
 
@@ -675,8 +675,10 @@ async def add_button_url(message, state):
 async def add_interval(message, state):
     try:
         minutes = int(message.text.strip())
-        if minutes < 1 or minutes > 525600:
+
+        if not 1 <= minutes <= 525600:
             raise ValueError
+
     except ValueError:
         await message.answer(
             "Введи целое число минут от 1 до 525600."
@@ -686,67 +688,75 @@ async def add_interval(message, state):
     data = await state.get_data()
     buttons = data.get("buttons", {})
     now = utc_now()
-
     values = []
 
-    for number in range(1, 5):
-        item = buttons.get(str(number), {})
+    for n in range(1, 5):
+        item = buttons.get(str(n), {})
         values.extend([
             item.get("text"),
             item.get("url")
         ])
 
     with db_connect() as conn:
-        conn.execute(
-            """
+        cur = conn.execute("""
             INSERT INTO schedules(
-                owner_id, chat_id, photo_id, text,
-                button_text, button_url,
-                interval_minutes, enabled,
-                next_run, created_at, last_message_id,
-                button1_text, button1_url,
-                button2_text, button2_url,
-                button3_text, button3_url,
-                button4_text, button4_url
+                owner_id,chat_id,photo_id,text,
+                button_text,button_url,interval_minutes,
+                enabled,next_run,created_at,last_message_id,
+                button1_text,button1_url,
+                button2_text,button2_url,
+                button3_text,button3_url,
+                button4_text,button4_url
             )
             VALUES(
-                ?,?,?,?,
-                ?,?,
-                ?,1,
-                ?,?,NULL,
-                ?,?,
-                ?,?,
-                ?,?,
-                ?,?
+                ?,?,?,?,?,?,?,1,?,?,NULL,
+                ?,?,?,?,?,?,?,?
             )
-            """,
-            (
-                message.from_user.id,
-                data["chat_id"],
-                data.get("photo_id"),
-                data["text"],
-                values[0],
-                values[1],
-                minutes,
-                (now + timedelta(minutes=minutes)).isoformat(),
-                now.isoformat(),
-                *values
+        """, (
+            message.from_user.id,
+            data["chat_id"],
+            data.get("photo_id"),
+            data["text"],
+            values[0],
+            values[1],
+            minutes,
+            (now + timedelta(minutes=minutes)).isoformat(),
+            now.isoformat(),
+            *values
+        ))
+
+        conn.execute("""
+            INSERT OR IGNORE INTO publication_chains(
+                chat_id,owner_id,current_message_id,
+                next_schedule_id,next_run,pending_delete_id
             )
-        )
+            VALUES(?,?,NULL,?,?,NULL)
+        """, (
+            data["chat_id"],
+            message.from_user.id,
+            cur.lastrowid,
+            (now + timedelta(minutes=minutes)).isoformat()
+        ))
+
         conn.commit()
 
     await state.clear()
 
+    count = sum(
+        1
+        for i in range(0, 8, 2)
+        if values[i] and values[i + 1]
+    )
+
     await message.answer(
         f"✅ Публикация добавлена!\n"
-        f"Количество URL-кнопок: "
-        f"{sum(1 for i in range(0, 8, 2) if values[i] and values[i + 1])}\n"
+        f"Количество URL-кнопок: {count}\n"
         f"Первый пост будет отправлен через {minutes} мин.",
         reply_markup=main_reply_kb
     )
 
 
-# -------------------- ВЫБОР ПУБЛИКАЦИИ --------------------
+# Управление публикациями
 
 @dp.message(F.text.startswith("📄 Открыть №"))
 async def open_schedule(message):
@@ -761,7 +771,7 @@ async def open_schedule(message):
         await message.answer("Публикация не найдена.")
         return
 
-    keyboard = ReplyKeyboardMarkup(
+    kb = ReplyKeyboardMarkup(
         keyboard=[
             [
                 KeyboardButton(text=f"✏️ Изменить №{sid}"),
@@ -771,7 +781,7 @@ async def open_schedule(message):
                         if row["enabled"]
                         else f"▶️ Запустить №{sid}"
                     )
-                ),
+                )
             ],
             [KeyboardButton(text=f"🗑 Удалить №{sid}")],
             [KeyboardButton(text=BTN_LIST)],
@@ -782,7 +792,7 @@ async def open_schedule(message):
 
     await message.answer(
         format_schedule(row),
-        reply_markup=keyboard
+        reply_markup=kb
     )
 
 
@@ -794,19 +804,20 @@ async def pause_schedule(message):
         return
 
     with db_connect() as conn:
-        cursor = conn.execute(
+        cur = conn.execute(
             "UPDATE schedules SET enabled=0 WHERE id=? AND owner_id=?",
             (sid, message.from_user.id)
         )
         conn.commit()
 
-    if cursor.rowcount:
-        await message.answer(
-            f"⏸ Публикация №{sid} поставлена на паузу.",
-            reply_markup=main_reply_kb
-        )
-    else:
-        await message.answer("Публикация не найдена.")
+    await message.answer(
+        (
+            f"⏸ Публикация №{sid} поставлена на паузу."
+            if cur.rowcount
+            else "Публикация не найдена."
+        ),
+        reply_markup=main_reply_kb if cur.rowcount else None
+    )
 
 
 @dp.message(F.text.startswith("▶️ Запустить №"))
@@ -817,31 +828,55 @@ async def resume_schedule(message):
         return
 
     with db_connect() as conn:
-        row = conn.execute(
-            """
-            SELECT interval_minutes FROM schedules
+        row = conn.execute("""
+            SELECT chat_id,interval_minutes,owner_id
+            FROM schedules
             WHERE id=? AND owner_id=?
-            """,
-            (sid, message.from_user.id)
-        ).fetchone()
+        """, (
+            sid,
+            message.from_user.id
+        )).fetchone()
 
         if row:
-            conn.execute(
-                """
-                UPDATE schedules
-                SET enabled=1, next_run=?
-                WHERE id=? AND owner_id=?
-                """,
-                (
-                    (
-                        utc_now() + timedelta(
-                            minutes=row["interval_minutes"]
-                        )
-                    ).isoformat(),
-                    sid,
-                    message.from_user.id
+            due = (
+                utc_now() + timedelta(
+                    minutes=row["interval_minutes"]
                 )
-            )
+            ).isoformat()
+
+            conn.execute("""
+                UPDATE schedules
+                SET enabled=1,next_run=?
+                WHERE id=? AND owner_id=?
+            """, (
+                due,
+                sid,
+                message.from_user.id
+            ))
+
+            chain = conn.execute("""
+                SELECT next_schedule_id
+                FROM publication_chains
+                WHERE chat_id=?
+            """, (row["chat_id"],)).fetchone()
+
+            if not chain or chain["next_schedule_id"] is None:
+                conn.execute("""
+                    INSERT INTO publication_chains(
+                        chat_id,owner_id,current_message_id,
+                        next_schedule_id,next_run,pending_delete_id
+                    )
+                    VALUES(?,?,NULL,?,?,NULL)
+                    ON CONFLICT(chat_id) DO UPDATE SET
+                        next_schedule_id=excluded.next_schedule_id,
+                        next_run=excluded.next_run,
+                        owner_id=excluded.owner_id
+                """, (
+                    row["chat_id"],
+                    message.from_user.id,
+                    sid,
+                    due
+                ))
 
         conn.commit()
 
@@ -863,13 +898,52 @@ async def delete_schedule(message):
         return
 
     with db_connect() as conn:
-        cursor = conn.execute(
+        row = conn.execute(
+            "SELECT chat_id FROM schedules WHERE id=? AND owner_id=?",
+            (sid, message.from_user.id)
+        ).fetchone()
+
+        cur = conn.execute(
             "DELETE FROM schedules WHERE id=? AND owner_id=?",
             (sid, message.from_user.id)
         )
+
+        if row:
+            chain = conn.execute("""
+                SELECT next_schedule_id
+                FROM publication_chains
+                WHERE chat_id=?
+            """, (row["chat_id"],)).fetchone()
+
+            if chain and chain["next_schedule_id"] == sid:
+                nxt = conn.execute("""
+                    SELECT id,next_run
+                    FROM schedules
+                    WHERE chat_id=? AND enabled=1
+                    ORDER BY id ASC
+                    LIMIT 1
+                """, (row["chat_id"],)).fetchone()
+
+                if nxt:
+                    conn.execute("""
+                        UPDATE publication_chains
+                        SET next_schedule_id=?,next_run=?
+                        WHERE chat_id=?
+                    """, (
+                        nxt["id"],
+                        utc_now().isoformat(),
+                        row["chat_id"]
+                    ))
+                else:
+                    conn.execute("""
+                        UPDATE publication_chains
+                        SET next_schedule_id=NULL
+                        WHERE chat_id=?
+                    """, (row["chat_id"],))
+
         conn.commit()
 
-    if cursor.rowcount:
+    if cur.rowcount:
         await message.answer(
             f"🗑 Публикация №{sid} удалена из расписания.\n"
             "Уже отправленное сообщение в группе не удалялось.",
@@ -879,7 +953,7 @@ async def delete_schedule(message):
         await message.answer("Публикация не найдена.")
 
 
-# -------------------- РЕДАКТИРОВАНИЕ --------------------
+# Редактирование
 
 @dp.message(F.text.startswith("✏️ Изменить №"))
 async def edit_menu(message, state):
@@ -888,9 +962,7 @@ async def edit_menu(message, state):
     except ValueError:
         return
 
-    row = get_schedule(sid, message.from_user.id)
-
-    if not row:
+    if not get_schedule(sid, message.from_user.id):
         await message.answer("Публикация не найдена.")
         return
 
@@ -925,7 +997,7 @@ async def start_edit_field(message, state, field):
             ReplyKeyboardMarkup(
                 keyboard=[
                     [KeyboardButton(text=BTN_REMOVE_PHOTO)],
-                    [KeyboardButton(text=BTN_BACK)],
+                    [KeyboardButton(text=BTN_BACK)]
                 ],
                 resize_keyboard=True
             )
@@ -943,27 +1015,28 @@ async def start_edit_field(message, state, field):
     }
 
     if field in prompts:
-        new_state, prompt, keyboard = prompts[field]
-        await state.set_state(new_state)
-        await message.answer(prompt, reply_markup=keyboard)
+        st, prompt, kb = prompts[field]
+        await state.set_state(st)
+        await message.answer(prompt, reply_markup=kb)
         return
 
-    if field.startswith("button"):
-        number = int(field.replace("button", ""))
-        await state.update_data(edit_button_number=number)
-        await state.set_state(EditPublication.button_text)
+    n = int(field.replace("button", ""))
+    await state.update_data(edit_button_number=n)
+    await state.set_state(EditPublication.button_text)
 
-        await message.answer(
-            f"Кнопка №{number}.\n"
-            "Отправь новое название или нажми «Убрать кнопку».",
-            reply_markup=ReplyKeyboardMarkup(
-                keyboard=[
-                    [KeyboardButton(text=BTN_REMOVE_BUTTON)],
-                    [KeyboardButton(text=BTN_BACK)],
-                ],
-                resize_keyboard=True
-            )
-        )
+    kb = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=BTN_REMOVE_BUTTON)],
+            [KeyboardButton(text=BTN_BACK)]
+        ],
+        resize_keyboard=True
+    )
+
+    await message.answer(
+        f"Кнопка №{n}.\n"
+        "Отправь новое название или нажми «Убрать кнопку».",
+        reply_markup=kb
+    )
 
 
 @dp.message(F.text == "🖼 Фото")
@@ -1005,20 +1078,13 @@ async def save_edit(message, state, column, value):
     data = await state.get_data()
     sid = data.get("edit_id")
 
-    if not sid:
-        await state.clear()
-        return
-
-    allowed_columns = {
-        "photo_id",
-        "text",
-        "button1_text", "button1_url",
-        "button2_text", "button2_url",
-        "button3_text", "button3_url",
-        "button4_text", "button4_url",
+    allowed = {"photo_id", "text"} | {
+        f"button{n}_{s}"
+        for n in range(1, 5)
+        for s in ("text", "url")
     }
 
-    if column not in allowed_columns:
+    if not sid or column not in allowed:
         await state.clear()
         return
 
@@ -1045,7 +1111,10 @@ async def save_edit(message, state, column, value):
 @dp.message(EditPublication.photo, F.photo)
 async def edit_photo(message, state):
     data = await state.get_data()
-    row = get_schedule(data.get("edit_id", -1), message.from_user.id)
+    row = get_schedule(
+        data.get("edit_id", -1),
+        message.from_user.id
+    )
 
     if row and len(row["text"]) > 900:
         await message.answer(
@@ -1077,7 +1146,11 @@ async def edit_photo_invalid(message):
 async def edit_text(message, state):
     value = message.text.strip()
     data = await state.get_data()
-    row = get_schedule(data.get("edit_id", -1), message.from_user.id)
+
+    row = get_schedule(
+        data.get("edit_id", -1),
+        message.from_user.id
+    )
 
     if not value:
         await message.answer("Текст не должен быть пустым.")
@@ -1099,7 +1172,7 @@ async def edit_text(message, state):
 @dp.message(EditPublication.button_text, F.text == BTN_REMOVE_BUTTON)
 async def edit_remove_button(message, state):
     data = await state.get_data()
-    number = int(data.get("edit_button_number", 1))
+    n = int(data.get("edit_button_number", 1))
     sid = data.get("edit_id")
 
     if sid:
@@ -1107,8 +1180,7 @@ async def edit_remove_button(message, state):
             conn.execute(
                 f"""
                 UPDATE schedules
-                SET button{number}_text=NULL,
-                    button{number}_url=NULL
+                SET button{n}_text=NULL,button{n}_url=NULL
                 WHERE id=? AND owner_id=?
                 """,
                 (sid, message.from_user.id)
@@ -1116,8 +1188,9 @@ async def edit_remove_button(message, state):
             conn.commit()
 
     await state.clear()
+
     await message.answer(
-        f"✅ Кнопка №{number} удалена.",
+        f"✅ Кнопка №{n} удалена.",
         reply_markup=main_reply_kb
     )
 
@@ -1133,13 +1206,13 @@ async def edit_button_text(message, state):
         return
 
     data = await state.get_data()
-    number = int(data.get("edit_button_number", 1))
+    n = int(data.get("edit_button_number", 1))
 
     await state.update_data(pending_button_text=value)
     await state.set_state(EditPublication.button_url)
 
     await message.answer(
-        f"Отправь новую ссылку для кнопки №{number}.",
+        f"Отправь новую ссылку для кнопки №{n}.",
         reply_markup=ReplyKeyboardRemove()
     )
 
@@ -1155,35 +1228,50 @@ async def edit_button_url(message, state):
         return
 
     data = await state.get_data()
-    number = int(data.get("edit_button_number", 1))
-    text_value = data.get("pending_button_text")
+    n = int(data.get("edit_button_number", 1))
+    sid = data.get("edit_id")
 
-    await save_edit(
-        message,
-        state,
-        f"button{number}_text",
-        text_value
-    )
+    if not sid:
+        await state.clear()
+        return
 
-    # Сохраняем URL отдельно после названия.
     with db_connect() as conn:
         conn.execute(
             f"""
             UPDATE schedules
-            SET button{number}_url=?
+            SET button{n}_text=?,button{n}_url=?
             WHERE id=? AND owner_id=?
             """,
-            (value, data["edit_id"], message.from_user.id)
+            (
+                data.get("pending_button_text"),
+                value,
+                sid,
+                message.from_user.id
+            )
         )
         conn.commit()
+
+    await state.clear()
+
+    await message.answer(
+        "✅ Изменения сохранены.",
+        reply_markup=main_reply_kb
+    )
+
+    row = get_schedule(sid, message.from_user.id)
+
+    if row:
+        await message.answer(format_schedule(row))
 
 
 @dp.message(EditPublication.interval, F.text)
 async def edit_interval(message, state):
     try:
         minutes = int(message.text.strip())
-        if minutes < 1 or minutes > 525600:
+
+        if not 1 <= minutes <= 525600:
             raise ValueError
+
     except ValueError:
         await message.answer(
             "Введи целое число от 1 до 525600 минут."
@@ -1198,21 +1286,40 @@ async def edit_interval(message, state):
         return
 
     with db_connect() as conn:
-        conn.execute(
-            """
+        due = (
+            utc_now() + timedelta(minutes=minutes)
+        ).isoformat()
+
+        row = conn.execute(
+            "SELECT chat_id FROM schedules WHERE id=? AND owner_id=?",
+            (sid, message.from_user.id)
+        ).fetchone()
+
+        conn.execute("""
             UPDATE schedules
-            SET interval_minutes=?, next_run=?
+            SET interval_minutes=?,next_run=?
             WHERE id=? AND owner_id=?
-            """,
-            (
-                minutes,
-                (
-                    utc_now() + timedelta(minutes=minutes)
-                ).isoformat(),
-                sid,
-                message.from_user.id
-            )
-        )
+        """, (
+            minutes,
+            due,
+            sid,
+            message.from_user.id
+        ))
+
+        if row:
+            chain = conn.execute("""
+                SELECT next_schedule_id
+                FROM publication_chains
+                WHERE chat_id=?
+            """, (row["chat_id"],)).fetchone()
+
+            if chain and chain["next_schedule_id"] == sid:
+                conn.execute("""
+                    UPDATE publication_chains
+                    SET next_run=?
+                    WHERE chat_id=?
+                """, (due, row["chat_id"]))
+
         conn.commit()
 
     await state.clear()
@@ -1228,15 +1335,12 @@ async def edit_interval(message, state):
         await message.answer(format_schedule(row))
 
 
-# -------------------- ПУБЛИКАЦИЯ В ГРУППЕ --------------------
+# Отправка и последовательная ротация
 
 async def send_publication(row):
     text_value = html.escape(row["text"])
-    ad_html = (
-        f'<a href="{AD_URL}">{html.escape(AD_TEXT)}</a>'
-    )
+    ad_html = f'<a href="{AD_URL}">{html.escape(AD_TEXT)}</a>'
     full_text = f"{text_value}\n\n{ad_html}"
-
     markup = publication_keyboard(row)
 
     if row["photo_id"]:
@@ -1269,120 +1373,320 @@ async def notify_owner(owner_id, text):
         )
 
 
-async def publish_one(row):
-    schedule_id = row["id"]
-    chat_id = row["chat_id"]
-    owner_id = row["owner_id"]
-
-    new_message_id = await send_publication(row)
-
-    log.info(
-        "Расписание %s: новое сообщение отправлено: "
-        "chat_id=%s message_id=%s",
-        schedule_id,
-        chat_id,
-        new_message_id
-    )
-
-    next_run = utc_now() + timedelta(
-        minutes=int(row["interval_minutes"])
-    )
-
-    with db_connect() as conn:
-        cursor = conn.execute(
-            """
-            UPDATE schedules
-            SET last_message_id=?, next_run=?
-            WHERE id=?
-            """,
-            (
-                new_message_id,
-                next_run.isoformat(),
-                schedule_id
-            )
-        )
-        conn.commit()
-
-        if cursor.rowcount != 1:
-            raise RuntimeError(
-                f"Расписание {schedule_id} не найдено при сохранении ID"
-            )
-
-    old_message_id = row["last_message_id"]
-
-    if not old_message_id:
-        log.info(
-            "Расписание %s: предыдущего ID нет.",
-            schedule_id
-        )
-        return
-
-    if int(old_message_id) == int(new_message_id):
-        log.error(
-            "Старый и новый message_id совпали: %s",
-            new_message_id
-        )
-        return
+async def try_delete_message(
+    chat_id,
+    message_id,
+    owner_id=None,
+    schedule_id=None
+):
+    if not message_id:
+        return True
 
     try:
         await bot.delete_message(
             chat_id=chat_id,
-            message_id=int(old_message_id)
+            message_id=int(message_id)
         )
 
         log.info(
-            "УСПЕХ: расписание %s: старое сообщение %s удалено",
-            schedule_id,
-            old_message_id
+            "Удалено старое сообщение: chat_id=%s message_id=%s",
+            chat_id,
+            message_id
         )
+
+        return True
 
     except TelegramAPIError as exc:
         log.exception(
-            "ОШИБКА УДАЛЕНИЯ: schedule_id=%s old_message_id=%s",
-            schedule_id,
-            old_message_id
+            "Не удалось удалить сообщение %s в чате %s",
+            message_id,
+            chat_id
         )
 
-        await notify_owner(
-            owner_id,
-            (
-                f"⚠️ Не удалось удалить предыдущую публикацию "
-                f"№{schedule_id}.\n"
-                f"Причина Telegram: {str(exc)}"
+        if owner_id:
+            await notify_owner(
+                owner_id,
+                "⚠️ Не удалось удалить предыдущее сообщение публикации.\n"
+                f"Причина: {str(exc)[:800]}"
             )
-        )
+
+        return False
 
     except Exception as exc:
         log.exception(
-            "Неожиданная ошибка удаления сообщения расписания %s",
+            "Ошибка удаления сообщения %s",
+            message_id
+        )
+
+        if owner_id:
+            await notify_owner(
+                owner_id,
+                f"⚠️ Ошибка удаления предыдущего сообщения: {str(exc)[:800]}"
+            )
+
+        return False
+
+
+async def publish_one(row, chain):
+    schedule_id = row["id"]
+    chat_id = row["chat_id"]
+    owner_id = row["owner_id"]
+
+    old_message_id = chain["current_message_id"]
+
+    # Сначала отправляем новую публикацию.
+    new_message_id = await send_publication(row)
+
+    log.info(
+        "Расписание %s: опубликовано новое сообщение %s",
+        schedule_id,
+        new_message_id
+    )
+
+    # После успешной отправки удаляем предыдущее сообщение.
+    deleted = True
+
+    if old_message_id and int(old_message_id) != int(new_message_id):
+        deleted = await try_delete_message(
+            chat_id,
+            old_message_id,
+            owner_id,
             schedule_id
         )
 
-        await notify_owner(
-            owner_id,
-            f"⚠️ Ошибка удаления публикации №{schedule_id}: {str(exc)[:1000]}"
+    delay = int(row["interval_minutes"])
+
+    due = (
+        utc_now() + timedelta(minutes=delay)
+    ).isoformat()
+
+    with db_connect() as conn:
+        # Следующая активная публикация по ID.
+        # После последней возвращаемся к первой.
+        nxt = conn.execute("""
+            SELECT id
+            FROM schedules
+            WHERE chat_id=?
+              AND enabled=1
+              AND id>?
+            ORDER BY id ASC
+            LIMIT 1
+        """, (
+            chat_id,
+            schedule_id
+        )).fetchone()
+
+        if not nxt:
+            nxt = conn.execute("""
+                SELECT id
+                FROM schedules
+                WHERE chat_id=? AND enabled=1
+                ORDER BY id ASC
+                LIMIT 1
+            """, (chat_id,)).fetchone()
+
+        next_id = nxt["id"] if nxt else None
+
+        conn.execute(
+            "UPDATE schedules SET last_message_id=? WHERE id=?",
+            (new_message_id, schedule_id)
         )
+
+        conn.execute("""
+            UPDATE publication_chains
+            SET owner_id=?,
+                current_message_id=?,
+                next_schedule_id=?,
+                next_run=?,
+                pending_delete_id=?
+            WHERE chat_id=?
+        """, (
+            owner_id,
+            new_message_id,
+            next_id,
+            due,
+            None if deleted else old_message_id,
+            chat_id
+        ))
+
+        conn.commit()
+
+    log.info(
+        "Цепочка чата %s: следующее расписание=%s, через %s мин.",
+        chat_id,
+        next_id,
+        delay
+    )
+
+
+async def initialize_chains():
+    """Создаёт цепочки для существующих расписаний, не сбрасывая созданные."""
+
+    with db_connect() as conn:
+        chats = conn.execute("""
+            SELECT DISTINCT chat_id,owner_id
+            FROM schedules
+            WHERE enabled=1
+        """).fetchall()
+
+        for chat in chats:
+            exists = conn.execute(
+                "SELECT 1 FROM publication_chains WHERE chat_id=?",
+                (chat["chat_id"],)
+            ).fetchone()
+
+            if exists:
+                continue
+
+            first = conn.execute("""
+                SELECT id,next_run
+                FROM schedules
+                WHERE chat_id=? AND enabled=1
+                ORDER BY id ASC
+                LIMIT 1
+            """, (chat["chat_id"],)).fetchone()
+
+            if not first:
+                continue
+
+            # Подхватываем последнее известное сообщение старой версии.
+            previous = conn.execute("""
+                SELECT last_message_id
+                FROM schedules
+                WHERE chat_id=?
+                  AND last_message_id IS NOT NULL
+                ORDER BY next_run DESC
+                LIMIT 1
+            """, (chat["chat_id"],)).fetchone()
+
+            conn.execute("""
+                INSERT INTO publication_chains(
+                    chat_id,owner_id,current_message_id,
+                    next_schedule_id,next_run,pending_delete_id
+                )
+                VALUES(?,?,?,?,?,NULL)
+            """, (
+                chat["chat_id"],
+                chat["owner_id"],
+                previous["last_message_id"] if previous else None,
+                first["id"],
+                first["next_run"]
+            ))
+
+        conn.commit()
 
 
 async def scheduler():
+    await initialize_chains()
+
     while True:
         try:
-            now = utc_now()
+            now = utc_now().isoformat()
 
             with db_connect() as conn:
-                due_rows = conn.execute(
-                    """
-                    SELECT * FROM schedules
-                    WHERE enabled=1 AND next_run<=?
+                chains = conn.execute("""
+                    SELECT *
+                    FROM publication_chains
+                    WHERE next_schedule_id IS NOT NULL
+                      AND next_run<=?
                     ORDER BY next_run ASC
                     LIMIT 50
-                    """,
-                    (now.isoformat(),)
-                ).fetchall()
+                """, (now,)).fetchall()
 
-            for row in due_rows:
+            for chain in chains:
+                chat_id = chain["chat_id"]
+                owner_id = chain["owner_id"]
+
+                # Если предыдущее удаление не удалось,
+                # повторяем его до следующей публикации.
+                if chain["pending_delete_id"]:
+                    if not await try_delete_message(
+                        chat_id,
+                        chain["pending_delete_id"],
+                        owner_id
+                    ):
+                        with db_connect() as conn:
+                            conn.execute("""
+                                UPDATE publication_chains
+                                SET next_run=?
+                                WHERE chat_id=?
+                            """, (
+                                (
+                                    utc_now() + timedelta(minutes=1)
+                                ).isoformat(),
+                                chat_id
+                            ))
+                            conn.commit()
+
+                        continue
+
+                    with db_connect() as conn:
+                        conn.execute("""
+                            UPDATE publication_chains
+                            SET pending_delete_id=NULL
+                            WHERE chat_id=?
+                        """, (chat_id,))
+                        conn.commit()
+
+                with db_connect() as conn:
+                    row = conn.execute("""
+                        SELECT *
+                        FROM schedules
+                        WHERE id=?
+                          AND chat_id=?
+                          AND enabled=1
+                    """, (
+                        chain["next_schedule_id"],
+                        chat_id
+                    )).fetchone()
+
+                    if not row:
+                        # Пропускаем удалённую или приостановленную запись.
+                        nxt = conn.execute("""
+                            SELECT id,next_run
+                            FROM schedules
+                            WHERE chat_id=?
+                              AND enabled=1
+                              AND id>?
+                            ORDER BY id ASC
+                            LIMIT 1
+                        """, (
+                            chat_id,
+                            chain["next_schedule_id"]
+                        )).fetchone()
+
+                        if not nxt:
+                            nxt = conn.execute("""
+                                SELECT id,next_run
+                                FROM schedules
+                                WHERE chat_id=? AND enabled=1
+                                ORDER BY id ASC
+                                LIMIT 1
+                            """, (chat_id,)).fetchone()
+
+                        if nxt:
+                            conn.execute("""
+                                UPDATE publication_chains
+                                SET next_schedule_id=?,
+                                    next_run=?
+                                WHERE chat_id=?
+                            """, (
+                                nxt["id"],
+                                utc_now().isoformat(),
+                                chat_id
+                            ))
+                        else:
+                            conn.execute("""
+                                UPDATE publication_chains
+                                SET next_schedule_id=NULL
+                                WHERE chat_id=?
+                            """, (chat_id,))
+
+                        conn.commit()
+                        continue
+
                 try:
-                    await publish_one(row)
+                    await publish_one(row, chain)
 
                 except Exception:
                     log.exception(
@@ -1391,19 +1695,16 @@ async def scheduler():
                     )
 
                     with db_connect() as conn:
-                        conn.execute(
-                            """
-                            UPDATE schedules
+                        conn.execute("""
+                            UPDATE publication_chains
                             SET next_run=?
-                            WHERE id=?
-                            """,
+                            WHERE chat_id=?
+                        """, (
                             (
-                                (
-                                    utc_now() + timedelta(minutes=1)
-                                ).isoformat(),
-                                row["id"]
-                            )
-                        )
+                                utc_now() + timedelta(minutes=1)
+                            ).isoformat(),
+                            chat_id
+                        ))
                         conn.commit()
 
             await asyncio.sleep(5)
@@ -1416,7 +1717,7 @@ async def scheduler():
             await asyncio.sleep(5)
 
 
-# -------------------- HTTP И ЗАПУСК --------------------
+# HTTP и запуск
 
 async def health(request):
     return web.json_response({"status": "ok"})
@@ -1431,20 +1732,21 @@ async def root(request):
 
 async def start_http_server():
     app = web.Application()
+
     app.router.add_get("/", root)
     app.router.add_get("/health", health)
 
     runner = web.AppRunner(app)
     await runner.setup()
 
-    site = web.TCPSite(
+    await web.TCPSite(
         runner,
         "0.0.0.0",
         PORT
-    )
-    await site.start()
+    ).start()
 
     log.info("HTTP server started on port %s", PORT)
+
     return runner
 
 
@@ -1483,6 +1785,7 @@ async def polling_supervisor(shutdown_event):
                 "Ошибка Telegram Polling. "
                 "Повторный запуск через 10 секунд."
             )
+
             await wait_or_shutdown(shutdown_event, 10)
             continue
 
@@ -1501,7 +1804,8 @@ async def scheduler_supervisor(shutdown_event):
 
         except Exception:
             log.exception(
-                "Планировщик завершился. Повторный запуск через 5 секунд."
+                "Планировщик завершился. "
+                "Повторный запуск через 5 секунд."
             )
 
         if not shutdown_event.is_set():
@@ -1519,12 +1823,16 @@ async def main():
             signal.SIGTERM,
             shutdown_event.set
         )
+
         loop.add_signal_handler(
             signal.SIGINT,
             shutdown_event.set
         )
+
     except (NotImplementedError, RuntimeError):
-        log.warning("Обработчики системных сигналов недоступны.")
+        log.warning(
+            "Обработчики системных сигналов недоступны."
+        )
 
     http_runner = await start_http_server()
 
@@ -1546,7 +1854,9 @@ async def main():
         await shutdown_event.wait()
 
     finally:
-        log.warning("Получен сигнал остановки. Завершаем задачи.")
+        log.warning(
+            "Получен сигнал остановки. Завершаем задачи."
+        )
 
         polling_task.cancel()
         scheduler_task.cancel()
