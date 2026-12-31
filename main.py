@@ -30,7 +30,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
 
 AD_URL = "https://t.me/Y_FETISH"
-AD_TEXT = "Y-FETISH | ÐÐÐÐÐÐÐ¡Ð¢ÐÐ | ÐÐÐÐ¡Ð ÐÐÐ¡ÐÐÐÐ"
+AD_TEXT = "Y-FETISH | ЗНАКОМСТВА | ПОИСК ГОСПОЖИ"
 
 if not BOT_TOKEN:
     raise RuntimeError("ÐÐµ Ð·Ð°Ð´Ð°Ð½ BOT_TOKEN Ð² Render")
