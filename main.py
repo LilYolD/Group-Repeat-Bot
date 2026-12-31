@@ -201,14 +201,14 @@ def get_schedule(schedule_id, owner_id):
 # ÐÐÐÐÐÐ Ð Ð¡ÐÐ¡Ð¢ÐÐ¯ÐÐÐ¯
 # --------------------------------------------------
 
-BTN_ADD = "â ÐÐ¾Ð±Ð°Ð²Ð¸ÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ"
-BTN_LIST = "ð ÐÐ¾Ð¸ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸"
-BTN_REFRESH = "ð ÐÐ±Ð½Ð¾Ð²Ð¸ÑÑ"
-BTN_BACK = "â¬ï¸ Ð Ð³Ð»Ð°Ð²Ð½Ð¾Ðµ Ð¼ÐµÐ½Ñ"
-BTN_NO_PHOTO = "ÐÐµÐ· ÑÐ¾ÑÐ¾"
-BTN_NO_BUTTON = "ÐÐµÐ· ÐºÐ½Ð¾Ð¿ÐºÐ¸"
-BTN_REMOVE_PHOTO = "Ð£Ð´Ð°Ð»Ð¸ÑÑ ÑÐ¾ÑÐ¾"
-BTN_REMOVE_BUTTON = "Ð£Ð±ÑÐ°ÑÑ ÐºÐ½Ð¾Ð¿ÐºÑ"
+BTN_ADD = "➕ Добавить публикацию"
+BTN_LIST = "📋 Мои публикации"
+BTN_REFRESH = "🔄 Обновить"
+BTN_BACK = "⬅️ В главное меню"
+BTN_NO_PHOTO = "Без фото"
+BTN_NO_BUTTON = "Без кнопки"
+BTN_REMOVE_PHOTO = "Удалить фото"
+BTN_REMOVE_BUTTON = "Убрать кнопку"
 
 main_reply_kb = ReplyKeyboardMarkup(
     keyboard=[
