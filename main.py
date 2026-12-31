@@ -1,4 +1,3 @@
-
 import asyncio
 import html
 import logging
@@ -14,7 +13,7 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode, ChatMemberStatus
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -31,13 +30,13 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 PORT = int(os.getenv("PORT", "10000"))
 
 AD_URL = "https://t.me/Y_FETISH"
-AD_TEXT = "Y-FETISH | ЗНАКОМСТВА | ПОИСК ГОСПОЖИ"
+AD_TEXT = "Y-FETISH | ÐÐÐÐÐÐÐ¡Ð¢ÐÐ | ÐÐÐÐ¡Ð ÐÐÐ¡ÐÐÐÐ"
 
 if not BOT_TOKEN:
-    raise RuntimeError("Не задан BOT_TOKEN в Render")
+    raise RuntimeError("ÐÐµ Ð·Ð°Ð´Ð°Ð½ BOT_TOKEN Ð² Render")
 
 if not DATABASE_URL:
-    raise RuntimeError("Не задан DATABASE_URL в Render")
+    raise RuntimeError("ÐÐµ Ð·Ð°Ð´Ð°Ð½ DATABASE_URL Ð² Render")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,11 +52,11 @@ dp = Dispatcher()
 
 
 # --------------------------------------------------
-# БАЗА ДАННЫХ SUPABASE / POSTGRESQL
+# ÐÐÐÐ ÐÐÐÐÐ«Ð¥ SUPABASE / POSTGRESQL
 # --------------------------------------------------
 
 class DBConnection:
-    """Небольшой адаптер для совместимости с прежним кодом."""
+    """ÐÐµÐ±Ð¾Ð»ÑÑÐ¾Ð¹ Ð°Ð´Ð°Ð¿ÑÐµÑ Ð´Ð»Ñ ÑÐ¾Ð²Ð¼ÐµÑÑÐ¸Ð¼Ð¾ÑÑÐ¸ Ñ Ð¿ÑÐµÐ¶Ð½Ð¸Ð¼ ÐºÐ¾Ð´Ð¾Ð¼."""
 
     def __init__(self, connection):
         self.connection = connection
@@ -101,7 +100,7 @@ def utc_now():
 
 
 def init_db():
-    """Проверяет доступность и наличие подготовленных таблиц."""
+    """ÐÑÐ¾Ð²ÐµÑÑÐµÑ Ð´Ð¾ÑÑÑÐ¿Ð½Ð¾ÑÑÑ Ð¸ Ð½Ð°Ð»Ð¸ÑÐ¸Ðµ Ð¿Ð¾Ð´Ð³Ð¾ÑÐ¾Ð²Ð»ÐµÐ½Ð½ÑÑ ÑÐ°Ð±Ð»Ð¸Ñ."""
 
     with db_connect() as conn:
         required = {
@@ -126,7 +125,7 @@ def init_db():
 
         if missing:
             raise RuntimeError(
-                "В Supabase отсутствуют таблицы: "
+                "Ð Supabase Ð¾ÑÑÑÑÑÑÐ²ÑÑÑ ÑÐ°Ð±Ð»Ð¸ÑÑ: "
                 + ", ".join(sorted(missing))
             )
 
@@ -158,11 +157,11 @@ def init_db():
 
         if missing_columns:
             raise RuntimeError(
-                "В schedules отсутствуют столбцы: "
+                "Ð schedules Ð¾ÑÑÑÑÑÑÐ²ÑÑÑ ÑÑÐ¾Ð»Ð±ÑÑ: "
                 + ", ".join(sorted(missing_columns))
             )
 
-    log.info("Подключение к Supabase успешно. Таблицы найдены.")
+    log.info("ÐÐ¾Ð´ÐºÐ»ÑÑÐµÐ½Ð¸Ðµ Ðº Supabase ÑÑÐ¿ÐµÑÐ½Ð¾. Ð¢Ð°Ð±Ð»Ð¸ÑÑ Ð½Ð°Ð¹Ð´ÐµÐ½Ñ.")
 
 
 def get_chat_for_owner(owner_id):
@@ -199,17 +198,17 @@ def get_schedule(schedule_id, owner_id):
 
 
 # --------------------------------------------------
-# КНОПКИ И СОСТОЯНИЯ
+# ÐÐÐÐÐÐ Ð Ð¡ÐÐ¡Ð¢ÐÐ¯ÐÐÐ¯
 # --------------------------------------------------
 
-BTN_ADD = "➕ Добавить публикацию"
-BTN_LIST = "📋 Мои публикации"
-BTN_REFRESH = "🔄 Обновить"
-BTN_BACK = "⬅️ В главное меню"
-BTN_NO_PHOTO = "Без фото"
-BTN_NO_BUTTON = "Без кнопки"
-BTN_REMOVE_PHOTO = "Удалить фото"
-BTN_REMOVE_BUTTON = "Убрать кнопку"
+BTN_ADD = "â ÐÐ¾Ð±Ð°Ð²Ð¸ÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ"
+BTN_LIST = "ð ÐÐ¾Ð¸ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸"
+BTN_REFRESH = "ð ÐÐ±Ð½Ð¾Ð²Ð¸ÑÑ"
+BTN_BACK = "â¬ï¸ Ð Ð³Ð»Ð°Ð²Ð½Ð¾Ðµ Ð¼ÐµÐ½Ñ"
+BTN_NO_PHOTO = "ÐÐµÐ· ÑÐ¾ÑÐ¾"
+BTN_NO_BUTTON = "ÐÐµÐ· ÐºÐ½Ð¾Ð¿ÐºÐ¸"
+BTN_REMOVE_PHOTO = "Ð£Ð´Ð°Ð»Ð¸ÑÑ ÑÐ¾ÑÐ¾"
+BTN_REMOVE_BUTTON = "Ð£Ð±ÑÐ°ÑÑ ÐºÐ½Ð¾Ð¿ÐºÑ"
 
 main_reply_kb = ReplyKeyboardMarkup(
     keyboard=[
@@ -290,12 +289,12 @@ def publication_keyboard(row):
 
 def format_schedule(row):
     state = (
-        "🟢 Включена"
+        "ð¢ ÐÐºÐ»ÑÑÐµÐ½Ð°"
         if row["enabled"]
-        else "⏸ На паузе"
+        else "â¸ ÐÐ° Ð¿Ð°ÑÐ·Ðµ"
     )
 
-    photo = "есть" if row["photo_id"] else "нет"
+    photo = "ÐµÑÑÑ" if row["photo_id"] else "Ð½ÐµÑ"
     buttons = get_buttons(row)
 
     info = (
@@ -303,15 +302,15 @@ def format_schedule(row):
             f"{i}. {html.escape(t)}"
             for i, (t, _) in enumerate(buttons, 1)
         )
-        if buttons else "Нет"
+        if buttons else "ÐÐµÑ"
     )
 
     return (
-        f"<b>Публикация №{row['id']}</b>\n"
-        f"Статус: {state}\n"
-        f"Интервал: {row['interval_minutes']} мин.\n"
-        f"Фото: {photo}\n"
-        f"URL-кнопки:\n{info}\n\n"
+        f"<b>ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ â{row['id']}</b>\n"
+        f"Ð¡ÑÐ°ÑÑÑ: {state}\n"
+        f"ÐÐ½ÑÐµÑÐ²Ð°Ð»: {row['interval_minutes']} Ð¼Ð¸Ð½.\n"
+        f"Ð¤Ð¾ÑÐ¾: {photo}\n"
+        f"URL-ÐºÐ½Ð¾Ð¿ÐºÐ¸:\n{info}\n\n"
         f"{html.escape(row['text'])[:700]}"
     )
 
@@ -323,22 +322,22 @@ def schedule_actions_keyboard(rows):
         sid = row["id"]
 
         keyboard.append([
-            KeyboardButton(text=f"📄 Открыть №{sid}")
+            KeyboardButton(text=f"ð ÐÑÐºÑÑÑÑ â{sid}")
         ])
 
         keyboard.append([
-            KeyboardButton(text=f"✏️ Изменить №{sid}"),
+            KeyboardButton(text=f"âï¸ ÐÐ·Ð¼ÐµÐ½Ð¸ÑÑ â{sid}"),
             KeyboardButton(
                 text=(
-                    f"⏸ Пауза №{sid}"
+                    f"â¸ ÐÐ°ÑÐ·Ð° â{sid}"
                     if row["enabled"]
-                    else f"▶️ Запустить №{sid}"
+                    else f"â¶ï¸ ÐÐ°Ð¿ÑÑÑÐ¸ÑÑ â{sid}"
                 )
             )
         ])
 
         keyboard.append([
-            KeyboardButton(text=f"🗑 Удалить №{sid}")
+            KeyboardButton(text=f"ð Ð£Ð´Ð°Ð»Ð¸ÑÑ â{sid}")
         ])
 
     keyboard.append([KeyboardButton(text=BTN_BACK)])
@@ -353,18 +352,18 @@ def edit_keyboard():
     return ReplyKeyboardMarkup(
         keyboard=[
             [
-                KeyboardButton(text="🖼 Фото"),
-                KeyboardButton(text="📝 Текст")
+                KeyboardButton(text="ð¼ Ð¤Ð¾ÑÐ¾"),
+                KeyboardButton(text="ð Ð¢ÐµÐºÑÑ")
             ],
             [
-                KeyboardButton(text="🔘 Кнопка 1"),
-                KeyboardButton(text="🔘 Кнопка 2")
+                KeyboardButton(text="ð ÐÐ½Ð¾Ð¿ÐºÐ° 1"),
+                KeyboardButton(text="ð ÐÐ½Ð¾Ð¿ÐºÐ° 2")
             ],
             [
-                KeyboardButton(text="🔘 Кнопка 3"),
-                KeyboardButton(text="🔘 Кнопка 4")
+                KeyboardButton(text="ð ÐÐ½Ð¾Ð¿ÐºÐ° 3"),
+                KeyboardButton(text="ð ÐÐ½Ð¾Ð¿ÐºÐ° 4")
             ],
-            [KeyboardButton(text="⏱ Интервал")],
+            [KeyboardButton(text="â± ÐÐ½ÑÐµÑÐ²Ð°Ð»")],
             [KeyboardButton(text=BTN_BACK)],
         ],
         resize_keyboard=True
@@ -372,7 +371,7 @@ def edit_keyboard():
 
 
 # --------------------------------------------------
-# СПИСОК И ДОБАВЛЕНИЕ
+# Ð¡ÐÐÐ¡ÐÐ Ð ÐÐÐÐÐÐÐÐÐÐ
 # --------------------------------------------------
 
 async def show_list(message, owner_id):
@@ -386,15 +385,15 @@ async def show_list(message, owner_id):
 
     if not rows:
         await message.answer(
-            "📋 У тебя пока нет публикаций.\n"
-            "Нажми «➕ Добавить публикацию».",
+            "ð Ð£ ÑÐµÐ±Ñ Ð¿Ð¾ÐºÐ° Ð½ÐµÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¹.\n"
+            "ÐÐ°Ð¶Ð¼Ð¸ Â«â ÐÐ¾Ð±Ð°Ð²Ð¸ÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸ÑÂ».",
             reply_markup=main_reply_kb
         )
         return
 
     await message.answer(
-        f"📋 Твои публикации: {len(rows)}\n\n"
-        "Выбери публикацию кнопками внизу.",
+        f"ð Ð¢Ð²Ð¾Ð¸ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸: {len(rows)}\n\n"
+        "ÐÑÐ±ÐµÑÐ¸ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ ÐºÐ½Ð¾Ð¿ÐºÐ°Ð¼Ð¸ Ð²Ð½Ð¸Ð·Ñ.",
         reply_markup=schedule_actions_keyboard(rows)
     )
 
@@ -407,8 +406,8 @@ async def begin_add(message, state):
 
     if not chat_id:
         await message.answer(
-            "Сначала добавь бота в группу и отправь там /bind "
-            "от имени администратора.",
+            "Ð¡Ð½Ð°ÑÐ°Ð»Ð° Ð´Ð¾Ð±Ð°Ð²Ñ Ð±Ð¾ÑÐ° Ð² Ð³ÑÑÐ¿Ð¿Ñ Ð¸ Ð¾ÑÐ¿ÑÐ°Ð²Ñ ÑÐ°Ð¼ /bind "
+            "Ð¾Ñ Ð¸Ð¼ÐµÐ½Ð¸ Ð°Ð´Ð¼Ð¸Ð½Ð¸ÑÑÑÐ°ÑÐ¾ÑÐ°.",
             reply_markup=main_reply_kb
         )
         return
@@ -426,7 +425,7 @@ async def begin_add(message, state):
     )
 
     await message.answer(
-        "Пришли фото для публикации или нажми «Без фото».",
+        "ÐÑÐ¸ÑÐ»Ð¸ ÑÐ¾ÑÐ¾ Ð´Ð»Ñ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸ Ð¸Ð»Ð¸ Ð½Ð°Ð¶Ð¼Ð¸ Â«ÐÐµÐ· ÑÐ¾ÑÐ¾Â».",
         reply_markup=kb
     )
 
@@ -434,7 +433,7 @@ async def begin_add(message, state):
 async def prompt_add_text(message, state):
     await state.set_state(AddPublication.text)
     await message.answer(
-        "Теперь отправь текст публикации.",
+        "Ð¢ÐµÐ¿ÐµÑÑ Ð¾ÑÐ¿ÑÐ°Ð²Ñ ÑÐµÐºÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸.",
         reply_markup=ReplyKeyboardRemove()
     )
 
@@ -451,9 +450,9 @@ async def prompt_add_button(message, state):
     )
 
     await message.answer(
-        "Теперь добавим URL-кнопки.\n\n"
-        "Напиши название первой кнопки.\n"
-        "Если кнопки не нужны, нажми «Без кнопки».",
+        "Ð¢ÐµÐ¿ÐµÑÑ Ð´Ð¾Ð±Ð°Ð²Ð¸Ð¼ URL-ÐºÐ½Ð¾Ð¿ÐºÐ¸.\n\n"
+        "ÐÐ°Ð¿Ð¸ÑÐ¸ Ð½Ð°Ð·Ð²Ð°Ð½Ð¸Ðµ Ð¿ÐµÑÐ²Ð¾Ð¹ ÐºÐ½Ð¾Ð¿ÐºÐ¸.\n"
+        "ÐÑÐ»Ð¸ ÐºÐ½Ð¾Ð¿ÐºÐ¸ Ð½Ðµ Ð½ÑÐ¶Ð½Ñ, Ð½Ð°Ð¶Ð¼Ð¸ Â«ÐÐµÐ· ÐºÐ½Ð¾Ð¿ÐºÐ¸Â».",
         reply_markup=kb
     )
 
@@ -461,8 +460,8 @@ async def prompt_add_button(message, state):
 async def prompt_add_interval(message, state):
     await state.set_state(AddPublication.interval)
     await message.answer(
-        "Через сколько минут повторять публикацию?\n"
-        "Напиши число, например 30.",
+        "Ð§ÐµÑÐµÐ· ÑÐºÐ¾Ð»ÑÐºÐ¾ Ð¼Ð¸Ð½ÑÑ Ð¿Ð¾Ð²ÑÐ¾ÑÑÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ?\n"
+        "ÐÐ°Ð¿Ð¸ÑÐ¸ ÑÐ¸ÑÐ»Ð¾, Ð½Ð°Ð¿ÑÐ¸Ð¼ÐµÑ 30.",
         reply_markup=ReplyKeyboardRemove()
     )
 
@@ -480,8 +479,8 @@ async def ask_next_button(message, state, number):
     )
 
     await message.answer(
-        f"Напиши название кнопки №{number} "
-        "или нажми «Без кнопки», чтобы закончить.",
+        f"ÐÐ°Ð¿Ð¸ÑÐ¸ Ð½Ð°Ð·Ð²Ð°Ð½Ð¸Ðµ ÐºÐ½Ð¾Ð¿ÐºÐ¸ â{number} "
+        "Ð¸Ð»Ð¸ Ð½Ð°Ð¶Ð¼Ð¸ Â«ÐÐµÐ· ÐºÐ½Ð¾Ð¿ÐºÐ¸Â», ÑÑÐ¾Ð±Ñ Ð·Ð°ÐºÐ¾Ð½ÑÐ¸ÑÑ.",
         reply_markup=kb
     )
 
@@ -510,10 +509,10 @@ async def start_handler(message, state):
     await state.clear()
 
     await message.answer(
-        "Привет! Это бот повторяющихся публикаций.\n\n"
-        "Я помогу публиковать сообщения в твоей группе по расписанию. "
-        "Можно добавлять фото, текст и до четырёх кнопок со ссылками.\n\n"
-        "Выбери действие в меню внизу.",
+        "ÐÑÐ¸Ð²ÐµÑ! Ð­ÑÐ¾ Ð±Ð¾Ñ Ð¿Ð¾Ð²ÑÐ¾ÑÑÑÑÐ¸ÑÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¹.\n\n"
+        "Ð¯ Ð¿Ð¾Ð¼Ð¾Ð³Ñ Ð¿ÑÐ±Ð»Ð¸ÐºÐ¾Ð²Ð°ÑÑ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ñ Ð² ÑÐ²Ð¾ÐµÐ¹ Ð³ÑÑÐ¿Ð¿Ðµ Ð¿Ð¾ ÑÐ°ÑÐ¿Ð¸ÑÐ°Ð½Ð¸Ñ. "
+        "ÐÐ¾Ð¶Ð½Ð¾ Ð´Ð¾Ð±Ð°Ð²Ð»ÑÑÑ ÑÐ¾ÑÐ¾, ÑÐµÐºÑÑ Ð¸ Ð´Ð¾ ÑÐµÑÑÑÑÑ ÐºÐ½Ð¾Ð¿Ð¾Ðº ÑÐ¾ ÑÑÑÐ»ÐºÐ°Ð¼Ð¸.\n\n"
+        "ÐÑÐ±ÐµÑÐ¸ Ð´ÐµÐ¹ÑÑÐ²Ð¸Ðµ Ð² Ð¼ÐµÐ½Ñ Ð²Ð½Ð¸Ð·Ñ.",
         reply_markup=main_reply_kb
     )
 
@@ -521,10 +520,10 @@ async def start_handler(message, state):
 @dp.message(Command("help"))
 async def help_handler(message):
     await message.answer(
-        "Добавь бота в группу и выдай ему необходимые права.\n"
-        "Отправь в группе /bind от имени администратора.\n\n"
-        "Затем вернись в личный чат, добавь публикацию и задай интервал.\n"
-        "Первый пост появится только после указанного интервала.",
+        "ÐÐ¾Ð±Ð°Ð²Ñ Ð±Ð¾ÑÐ° Ð² Ð³ÑÑÐ¿Ð¿Ñ Ð¸ Ð²ÑÐ´Ð°Ð¹ ÐµÐ¼Ñ Ð½ÐµÐ¾Ð±ÑÐ¾Ð´Ð¸Ð¼ÑÐµ Ð¿ÑÐ°Ð²Ð°.\n"
+        "ÐÑÐ¿ÑÐ°Ð²Ñ Ð² Ð³ÑÑÐ¿Ð¿Ðµ /bind Ð¾Ñ Ð¸Ð¼ÐµÐ½Ð¸ Ð°Ð´Ð¼Ð¸Ð½Ð¸ÑÑÑÐ°ÑÐ¾ÑÐ°.\n\n"
+        "ÐÐ°ÑÐµÐ¼ Ð²ÐµÑÐ½Ð¸ÑÑ Ð² Ð»Ð¸ÑÐ½ÑÐ¹ ÑÐ°Ñ, Ð´Ð¾Ð±Ð°Ð²Ñ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð¸ Ð·Ð°Ð´Ð°Ð¹ Ð¸Ð½ÑÐµÑÐ²Ð°Ð».\n"
+        "ÐÐµÑÐ²ÑÐ¹ Ð¿Ð¾ÑÑ Ð¿Ð¾ÑÐ²Ð¸ÑÑÑ ÑÐ¾Ð»ÑÐºÐ¾ Ð¿Ð¾ÑÐ»Ðµ ÑÐºÐ°Ð·Ð°Ð½Ð½Ð¾Ð³Ð¾ Ð¸Ð½ÑÐµÑÐ²Ð°Ð»Ð°.",
         reply_markup=main_reply_kb
     )
 
@@ -533,7 +532,7 @@ async def help_handler(message):
 async def bind_handler(message):
     if message.chat.type == "private":
         await message.answer(
-            "Команду /bind нужно отправить непосредственно в группе."
+            "ÐÐ¾Ð¼Ð°Ð½Ð´Ñ /bind Ð½ÑÐ¶Ð½Ð¾ Ð¾ÑÐ¿ÑÐ°Ð²Ð¸ÑÑ Ð½ÐµÐ¿Ð¾ÑÑÐµÐ´ÑÑÐ²ÐµÐ½Ð½Ð¾ Ð² Ð³ÑÑÐ¿Ð¿Ðµ."
         )
         return
 
@@ -548,14 +547,14 @@ async def bind_handler(message):
             ChatMemberStatus.CREATOR
         ):
             await message.reply(
-                "Привязать группу может только администратор."
+                "ÐÑÐ¸Ð²ÑÐ·Ð°ÑÑ Ð³ÑÑÐ¿Ð¿Ñ Ð¼Ð¾Ð¶ÐµÑ ÑÐ¾Ð»ÑÐºÐ¾ Ð°Ð´Ð¼Ð¸Ð½Ð¸ÑÑÑÐ°ÑÐ¾Ñ."
             )
             return
 
     except Exception:
-        log.exception("Ошибка проверки администратора")
+        log.exception("ÐÑÐ¸Ð±ÐºÐ° Ð¿ÑÐ¾Ð²ÐµÑÐºÐ¸ Ð°Ð´Ð¼Ð¸Ð½Ð¸ÑÑÑÐ°ÑÐ¾ÑÐ°")
         await message.reply(
-            "Не удалось проверить права администратора."
+            "ÐÐµ ÑÐ´Ð°Ð»Ð¾ÑÑ Ð¿ÑÐ¾Ð²ÐµÑÐ¸ÑÑ Ð¿ÑÐ°Ð²Ð° Ð°Ð´Ð¼Ð¸Ð½Ð¸ÑÑÑÐ°ÑÐ¾ÑÐ°."
         )
         return
 
@@ -565,7 +564,7 @@ async def bind_handler(message):
     )
 
     await message.reply(
-        "✅ Эта группа привязана к твоему аккаунту."
+        "â Ð­ÑÐ° Ð³ÑÑÐ¿Ð¿Ð° Ð¿ÑÐ¸Ð²ÑÐ·Ð°Ð½Ð° Ðº ÑÐ²Ð¾ÐµÐ¼Ñ Ð°ÐºÐºÐ°ÑÐ½ÑÑ."
     )
 
 
@@ -573,7 +572,7 @@ async def bind_handler(message):
 async def back_to_menu(message, state):
     await state.clear()
     await message.answer(
-        "Главное меню.",
+        "ÐÐ»Ð°Ð²Ð½Ð¾Ðµ Ð¼ÐµÐ½Ñ.",
         reply_markup=main_reply_kb
     )
 
@@ -591,7 +590,7 @@ async def reply_list(message):
 @dp.message(F.text == BTN_REFRESH)
 async def reply_refresh(message):
     await message.answer(
-        "Меню обновлено.",
+        "ÐÐµÐ½Ñ Ð¾Ð±Ð½Ð¾Ð²Ð»ÐµÐ½Ð¾.",
         reply_markup=main_reply_kb
     )
 
@@ -613,7 +612,7 @@ async def add_no_photo(message, state):
 @dp.message(AddPublication.photo)
 async def add_photo_invalid(message):
     await message.answer(
-        "Пришли фотографию или нажми «Без фото»."
+        "ÐÑÐ¸ÑÐ»Ð¸ ÑÐ¾ÑÐ¾Ð³ÑÐ°ÑÐ¸Ñ Ð¸Ð»Ð¸ Ð½Ð°Ð¶Ð¼Ð¸ Â«ÐÐµÐ· ÑÐ¾ÑÐ¾Â»."
     )
 
 
@@ -623,18 +622,18 @@ async def add_text(message, state):
     data = await state.get_data()
 
     if not value:
-        await message.answer("Текст не должен быть пустым.")
+        await message.answer("Ð¢ÐµÐºÑÑ Ð½Ðµ Ð´Ð¾Ð»Ð¶ÐµÐ½ Ð±ÑÑÑ Ð¿ÑÑÑÑÐ¼.")
         return
 
     if data.get("photo_id") and len(value) > 900:
         await message.answer(
-            "Для публикации с фото текст должен быть "
-            "не длиннее 900 символов."
+            "ÐÐ»Ñ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸ Ñ ÑÐ¾ÑÐ¾ ÑÐµÐºÑÑ Ð´Ð¾Ð»Ð¶ÐµÐ½ Ð±ÑÑÑ "
+            "Ð½Ðµ Ð´Ð»Ð¸Ð½Ð½ÐµÐµ 900 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð²."
         )
         return
 
     if len(value) > 3900:
-        await message.answer("Максимум 3900 символов.")
+        await message.answer("ÐÐ°ÐºÑÐ¸Ð¼ÑÐ¼ 3900 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð².")
         return
 
     await state.update_data(text=value)
@@ -652,7 +651,7 @@ async def add_button_text(message, state):
 
     if not value or len(value) > 60:
         await message.answer(
-            "Название кнопки должно содержать от 1 до 60 символов."
+            "ÐÐ°Ð·Ð²Ð°Ð½Ð¸Ðµ ÐºÐ½Ð¾Ð¿ÐºÐ¸ Ð´Ð¾Ð»Ð¶Ð½Ð¾ ÑÐ¾Ð´ÐµÑÐ¶Ð°ÑÑ Ð¾Ñ 1 Ð´Ð¾ 60 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð²."
         )
         return
 
@@ -667,8 +666,8 @@ async def add_button_text(message, state):
     await state.set_state(AddPublication.button_url)
 
     await message.answer(
-        f"Теперь отправь ссылку для кнопки №{number}.\n"
-        "Она должна начинаться с https:// или http://.",
+        f"Ð¢ÐµÐ¿ÐµÑÑ Ð¾ÑÐ¿ÑÐ°Ð²Ñ ÑÑÑÐ»ÐºÑ Ð´Ð»Ñ ÐºÐ½Ð¾Ð¿ÐºÐ¸ â{number}.\n"
+        "ÐÐ½Ð° Ð´Ð¾Ð»Ð¶Ð½Ð° Ð½Ð°ÑÐ¸Ð½Ð°ÑÑÑÑ Ñ https:// Ð¸Ð»Ð¸ http://.",
         reply_markup=ReplyKeyboardRemove()
     )
 
@@ -679,7 +678,7 @@ async def add_button_url(message, state):
 
     if not valid_url(value):
         await message.answer(
-            "Отправь полный адрес, начинающийся с https:// или http://."
+            "ÐÑÐ¿ÑÐ°Ð²Ñ Ð¿Ð¾Ð»Ð½ÑÐ¹ Ð°Ð´ÑÐµÑ, Ð½Ð°ÑÐ¸Ð½Ð°ÑÑÐ¸Ð¹ÑÑ Ñ https:// Ð¸Ð»Ð¸ http://."
         )
         return
 
@@ -703,7 +702,7 @@ async def add_interval(message, state):
             raise ValueError
     except ValueError:
         await message.answer(
-            "Введи целое число минут от 1 до 525600."
+            "ÐÐ²ÐµÐ´Ð¸ ÑÐµÐ»Ð¾Ðµ ÑÐ¸ÑÐ»Ð¾ Ð¼Ð¸Ð½ÑÑ Ð¾Ñ 1 Ð´Ð¾ 525600."
         )
         return
 
@@ -776,43 +775,43 @@ async def add_interval(message, state):
     )
 
     await message.answer(
-        f"✅ Публикация добавлена!\n"
-        f"Количество URL-кнопок: {count}\n"
-        f"Первый пост будет отправлен через {minutes} мин.",
+        f"â ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð´Ð¾Ð±Ð°Ð²Ð»ÐµÐ½Ð°!\n"
+        f"ÐÐ¾Ð»Ð¸ÑÐµÑÑÐ²Ð¾ URL-ÐºÐ½Ð¾Ð¿Ð¾Ðº: {count}\n"
+        f"ÐÐµÑÐ²ÑÐ¹ Ð¿Ð¾ÑÑ Ð±ÑÐ´ÐµÑ Ð¾ÑÐ¿ÑÐ°Ð²Ð»ÐµÐ½ ÑÐµÑÐµÐ· {minutes} Ð¼Ð¸Ð½.",
         reply_markup=main_reply_kb
     )
 
 
 # --------------------------------------------------
-# ОТКРЫТИЕ, ПАУЗА, ВОЗОБНОВЛЕНИЕ, УДАЛЕНИЕ
+# ÐÐ¢ÐÐ Ð«Ð¢ÐÐ, ÐÐÐ£ÐÐ, ÐÐÐÐÐÐÐÐÐÐÐÐÐ, Ð£ÐÐÐÐÐÐÐ
 # --------------------------------------------------
 
-@dp.message(F.text.startswith("📄 Открыть №"))
+@dp.message(F.text.startswith("ð ÐÑÐºÑÑÑÑ â"))
 async def open_schedule(message):
     try:
-        sid = int(message.text.split("№", 1)[1])
+        sid = int(message.text.split("â", 1)[1])
     except ValueError:
         return
 
     row = get_schedule(sid, message.from_user.id)
 
     if not row:
-        await message.answer("Публикация не найдена.")
+        await message.answer("ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð°.")
         return
 
     kb = ReplyKeyboardMarkup(
         keyboard=[
             [
-                KeyboardButton(text=f"✏️ Изменить №{sid}"),
+                KeyboardButton(text=f"âï¸ ÐÐ·Ð¼ÐµÐ½Ð¸ÑÑ â{sid}"),
                 KeyboardButton(
                     text=(
-                        f"⏸ Пауза №{sid}"
+                        f"â¸ ÐÐ°ÑÐ·Ð° â{sid}"
                         if row["enabled"]
-                        else f"▶️ Запустить №{sid}"
+                        else f"â¶ï¸ ÐÐ°Ð¿ÑÑÑÐ¸ÑÑ â{sid}"
                     )
                 )
             ],
-            [KeyboardButton(text=f"🗑 Удалить №{sid}")],
+            [KeyboardButton(text=f"ð Ð£Ð´Ð°Ð»Ð¸ÑÑ â{sid}")],
             [KeyboardButton(text=BTN_LIST)],
             [KeyboardButton(text=BTN_BACK)],
         ],
@@ -825,10 +824,10 @@ async def open_schedule(message):
     )
 
 
-@dp.message(F.text.startswith("⏸ Пауза №"))
+@dp.message(F.text.startswith("â¸ ÐÐ°ÑÐ·Ð° â"))
 async def pause_schedule(message):
     try:
-        sid = int(message.text.split("№", 1)[1])
+        sid = int(message.text.split("â", 1)[1])
     except ValueError:
         return
 
@@ -843,18 +842,18 @@ async def pause_schedule(message):
 
     await message.answer(
         (
-            f"⏸ Публикация №{sid} поставлена на паузу."
+            f"â¸ ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ â{sid} Ð¿Ð¾ÑÑÐ°Ð²Ð»ÐµÐ½Ð° Ð½Ð° Ð¿Ð°ÑÐ·Ñ."
             if changed
-            else "Публикация не найдена."
+            else "ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð°."
         ),
         reply_markup=main_reply_kb if changed else None
     )
 
 
-@dp.message(F.text.startswith("▶️ Запустить №"))
+@dp.message(F.text.startswith("â¶ï¸ ÐÐ°Ð¿ÑÑÑÐ¸ÑÑ â"))
 async def resume_schedule(message):
     try:
-        sid = int(message.text.split("№", 1)[1])
+        sid = int(message.text.split("â", 1)[1])
     except ValueError:
         return
 
@@ -904,18 +903,18 @@ async def resume_schedule(message):
 
     if row:
         await message.answer(
-            f"▶️ Публикация №{sid} возобновлена.\n"
-            f"Следующая отправка через {row['interval_minutes']} мин.",
+            f"â¶ï¸ ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ â{sid} Ð²Ð¾Ð·Ð¾Ð±Ð½Ð¾Ð²Ð»ÐµÐ½Ð°.\n"
+            f"Ð¡Ð»ÐµÐ´ÑÑÑÐ°Ñ Ð¾ÑÐ¿ÑÐ°Ð²ÐºÐ° ÑÐµÑÐµÐ· {row['interval_minutes']} Ð¼Ð¸Ð½.",
             reply_markup=main_reply_kb
         )
     else:
-        await message.answer("Публикация не найдена.")
+        await message.answer("ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð°.")
 
 
-@dp.message(F.text.startswith("🗑 Удалить №"))
+@dp.message(F.text.startswith("ð Ð£Ð´Ð°Ð»Ð¸ÑÑ â"))
 async def delete_schedule(message):
     try:
-        sid = int(message.text.split("№", 1)[1])
+        sid = int(message.text.split("â", 1)[1])
     except ValueError:
         return
 
@@ -971,34 +970,34 @@ async def delete_schedule(message):
 
     if changed:
         await message.answer(
-            f"🗑 Публикация №{sid} удалена из расписания.\n"
-            "Уже отправленное сообщение в группе не удалялось.",
+            f"ð ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ â{sid} ÑÐ´Ð°Ð»ÐµÐ½Ð° Ð¸Ð· ÑÐ°ÑÐ¿Ð¸ÑÐ°Ð½Ð¸Ñ.\n"
+            "Ð£Ð¶Ðµ Ð¾ÑÐ¿ÑÐ°Ð²Ð»ÐµÐ½Ð½Ð¾Ðµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ Ð² Ð³ÑÑÐ¿Ð¿Ðµ Ð½Ðµ ÑÐ´Ð°Ð»ÑÐ»Ð¾ÑÑ.",
             reply_markup=main_reply_kb
         )
     else:
-        await message.answer("Публикация не найдена.")
+        await message.answer("ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð°.")
 
 
 # --------------------------------------------------
-# РЕДАКТИРОВАНИЕ
+# Ð ÐÐÐÐÐ¢ÐÐ ÐÐÐÐÐÐ
 # --------------------------------------------------
 
-@dp.message(F.text.startswith("✏️ Изменить №"))
+@dp.message(F.text.startswith("âï¸ ÐÐ·Ð¼ÐµÐ½Ð¸ÑÑ â"))
 async def edit_menu(message, state):
     try:
-        sid = int(message.text.split("№", 1)[1])
+        sid = int(message.text.split("â", 1)[1])
     except ValueError:
         return
 
     if not get_schedule(sid, message.from_user.id):
-        await message.answer("Публикация не найдена.")
+        await message.answer("ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð°.")
         return
 
     await state.clear()
     await state.update_data(edit_id=sid)
 
     await message.answer(
-        f"Что изменить в публикации №{sid}?",
+        f"Ð§ÑÐ¾ Ð¸Ð·Ð¼ÐµÐ½Ð¸ÑÑ Ð² Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸ â{sid}?",
         reply_markup=edit_keyboard()
     )
 
@@ -1008,20 +1007,20 @@ async def start_edit_field(message, state, field):
     sid = data.get("edit_id")
 
     if not sid:
-        await message.answer("Сначала выбери публикацию.")
+        await message.answer("Ð¡Ð½Ð°ÑÐ°Ð»Ð° Ð²ÑÐ±ÐµÑÐ¸ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ.")
         return
 
     row = get_schedule(sid, message.from_user.id)
 
     if not row:
         await state.clear()
-        await message.answer("Публикация не найдена.")
+        await message.answer("ÐÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð°.")
         return
 
     prompts = {
         "photo": (
             EditPublication.photo,
-            "Пришли новое фото или нажми «Удалить фото».",
+            "ÐÑÐ¸ÑÐ»Ð¸ Ð½Ð¾Ð²Ð¾Ðµ ÑÐ¾ÑÐ¾ Ð¸Ð»Ð¸ Ð½Ð°Ð¶Ð¼Ð¸ Â«Ð£Ð´Ð°Ð»Ð¸ÑÑ ÑÐ¾ÑÐ¾Â».",
             ReplyKeyboardMarkup(
                 keyboard=[
                     [KeyboardButton(text=BTN_REMOVE_PHOTO)],
@@ -1032,12 +1031,12 @@ async def start_edit_field(message, state, field):
         ),
         "text": (
             EditPublication.text,
-            "Отправь новый текст публикации.",
+            "ÐÑÐ¿ÑÐ°Ð²Ñ Ð½Ð¾Ð²ÑÐ¹ ÑÐµÐºÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸.",
             ReplyKeyboardRemove()
         ),
         "interval": (
             EditPublication.interval,
-            "Отправь новый интервал в минутах.",
+            "ÐÑÐ¿ÑÐ°Ð²Ñ Ð½Ð¾Ð²ÑÐ¹ Ð¸Ð½ÑÐµÑÐ²Ð°Ð» Ð² Ð¼Ð¸Ð½ÑÑÐ°Ñ.",
             ReplyKeyboardRemove()
         ),
     }
@@ -1061,43 +1060,43 @@ async def start_edit_field(message, state, field):
     )
 
     await message.answer(
-        f"Кнопка №{n}.\n"
-        "Отправь новое название или нажми «Убрать кнопку».",
+        f"ÐÐ½Ð¾Ð¿ÐºÐ° â{n}.\n"
+        "ÐÑÐ¿ÑÐ°Ð²Ñ Ð½Ð¾Ð²Ð¾Ðµ Ð½Ð°Ð·Ð²Ð°Ð½Ð¸Ðµ Ð¸Ð»Ð¸ Ð½Ð°Ð¶Ð¼Ð¸ Â«Ð£Ð±ÑÐ°ÑÑ ÐºÐ½Ð¾Ð¿ÐºÑÂ».",
         reply_markup=kb
     )
 
 
-@dp.message(F.text == "🖼 Фото")
+@dp.message(F.text == "ð¼ Ð¤Ð¾ÑÐ¾")
 async def edit_photo_start(message, state):
     await start_edit_field(message, state, "photo")
 
 
-@dp.message(F.text == "📝 Текст")
+@dp.message(F.text == "ð Ð¢ÐµÐºÑÑ")
 async def edit_text_start(message, state):
     await start_edit_field(message, state, "text")
 
 
-@dp.message(F.text == "⏱ Интервал")
+@dp.message(F.text == "â± ÐÐ½ÑÐµÑÐ²Ð°Ð»")
 async def edit_interval_start(message, state):
     await start_edit_field(message, state, "interval")
 
 
-@dp.message(F.text == "🔘 Кнопка 1")
+@dp.message(F.text == "ð ÐÐ½Ð¾Ð¿ÐºÐ° 1")
 async def edit_button1_start(message, state):
     await start_edit_field(message, state, "button1")
 
 
-@dp.message(F.text == "🔘 Кнопка 2")
+@dp.message(F.text == "ð ÐÐ½Ð¾Ð¿ÐºÐ° 2")
 async def edit_button2_start(message, state):
     await start_edit_field(message, state, "button2")
 
 
-@dp.message(F.text == "🔘 Кнопка 3")
+@dp.message(F.text == "ð ÐÐ½Ð¾Ð¿ÐºÐ° 3")
 async def edit_button3_start(message, state):
     await start_edit_field(message, state, "button3")
 
 
-@dp.message(F.text == "🔘 Кнопка 4")
+@dp.message(F.text == "ð ÐÐ½Ð¾Ð¿ÐºÐ° 4")
 async def edit_button4_start(message, state):
     await start_edit_field(message, state, "button4")
 
@@ -1129,7 +1128,7 @@ async def save_edit(message, state, column, value):
     await state.clear()
 
     await message.answer(
-        "✅ Изменения сохранены.",
+        "â ÐÐ·Ð¼ÐµÐ½ÐµÐ½Ð¸Ñ ÑÐ¾ÑÑÐ°Ð½ÐµÐ½Ñ.",
         reply_markup=main_reply_kb
     )
 
@@ -1149,7 +1148,7 @@ async def edit_photo(message, state):
 
     if row and len(row["text"]) > 900:
         await message.answer(
-            "Сначала сократи текст до 900 символов или меньше."
+            "Ð¡Ð½Ð°ÑÐ°Ð»Ð° ÑÐ¾ÐºÑÐ°ÑÐ¸ ÑÐµÐºÑÑ Ð´Ð¾ 900 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð² Ð¸Ð»Ð¸ Ð¼ÐµÐ½ÑÑÐµ."
         )
         return
 
@@ -1169,7 +1168,7 @@ async def edit_remove_photo(message, state):
 @dp.message(EditPublication.photo)
 async def edit_photo_invalid(message):
     await message.answer(
-        "Пришли фотографию или нажми «Удалить фото»."
+        "ÐÑÐ¸ÑÐ»Ð¸ ÑÐ¾ÑÐ¾Ð³ÑÐ°ÑÐ¸Ñ Ð¸Ð»Ð¸ Ð½Ð°Ð¶Ð¼Ð¸ Â«Ð£Ð´Ð°Ð»Ð¸ÑÑ ÑÐ¾ÑÐ¾Â»."
     )
 
 
@@ -1184,17 +1183,17 @@ async def edit_text(message, state):
     )
 
     if not value:
-        await message.answer("Текст не должен быть пустым.")
+        await message.answer("Ð¢ÐµÐºÑÑ Ð½Ðµ Ð´Ð¾Ð»Ð¶ÐµÐ½ Ð±ÑÑÑ Ð¿ÑÑÑÑÐ¼.")
         return
 
     if row and row["photo_id"] and len(value) > 900:
         await message.answer(
-            "Для публикации с фото текст должен быть не длиннее 900 символов."
+            "ÐÐ»Ñ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸ Ñ ÑÐ¾ÑÐ¾ ÑÐµÐºÑÑ Ð´Ð¾Ð»Ð¶ÐµÐ½ Ð±ÑÑÑ Ð½Ðµ Ð´Ð»Ð¸Ð½Ð½ÐµÐµ 900 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð²."
         )
         return
 
     if len(value) > 3900:
-        await message.answer("Максимум 3900 символов.")
+        await message.answer("ÐÐ°ÐºÑÐ¸Ð¼ÑÐ¼ 3900 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð².")
         return
 
     await save_edit(message, state, "text", value)
@@ -1220,7 +1219,7 @@ async def edit_remove_button(message, state):
     await state.clear()
 
     await message.answer(
-        f"✅ Кнопка №{n} удалена.",
+        f"â ÐÐ½Ð¾Ð¿ÐºÐ° â{n} ÑÐ´Ð°Ð»ÐµÐ½Ð°.",
         reply_markup=main_reply_kb
     )
 
@@ -1231,7 +1230,7 @@ async def edit_button_text(message, state):
 
     if not value or len(value) > 60:
         await message.answer(
-            "Название должно содержать от 1 до 60 символов."
+            "ÐÐ°Ð·Ð²Ð°Ð½Ð¸Ðµ Ð´Ð¾Ð»Ð¶Ð½Ð¾ ÑÐ¾Ð´ÐµÑÐ¶Ð°ÑÑ Ð¾Ñ 1 Ð´Ð¾ 60 ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð²."
         )
         return
 
@@ -1242,7 +1241,7 @@ async def edit_button_text(message, state):
     await state.set_state(EditPublication.button_url)
 
     await message.answer(
-        f"Отправь новую ссылку для кнопки №{n}.",
+        f"ÐÑÐ¿ÑÐ°Ð²Ñ Ð½Ð¾Ð²ÑÑ ÑÑÑÐ»ÐºÑ Ð´Ð»Ñ ÐºÐ½Ð¾Ð¿ÐºÐ¸ â{n}.",
         reply_markup=ReplyKeyboardRemove()
     )
 
@@ -1253,7 +1252,7 @@ async def edit_button_url(message, state):
 
     if not valid_url(value):
         await message.answer(
-            "Ссылка должна начинаться с http:// или https://."
+            "Ð¡ÑÑÐ»ÐºÐ° Ð´Ð¾Ð»Ð¶Ð½Ð° Ð½Ð°ÑÐ¸Ð½Ð°ÑÑÑÑ Ñ http:// Ð¸Ð»Ð¸ https://."
         )
         return
 
@@ -1283,7 +1282,7 @@ async def edit_button_url(message, state):
     await state.clear()
 
     await message.answer(
-        "✅ Изменения сохранены.",
+        "â ÐÐ·Ð¼ÐµÐ½ÐµÐ½Ð¸Ñ ÑÐ¾ÑÑÐ°Ð½ÐµÐ½Ñ.",
         reply_markup=main_reply_kb
     )
 
@@ -1301,7 +1300,7 @@ async def edit_interval(message, state):
             raise ValueError
     except ValueError:
         await message.answer(
-            "Введи целое число от 1 до 525600 минут."
+            "ÐÐ²ÐµÐ´Ð¸ ÑÐµÐ»Ð¾Ðµ ÑÐ¸ÑÐ»Ð¾ Ð¾Ñ 1 Ð´Ð¾ 525600 Ð¼Ð¸Ð½ÑÑ."
         )
         return
 
@@ -1344,7 +1343,7 @@ async def edit_interval(message, state):
     await state.clear()
 
     await message.answer(
-        "✅ Интервал изменён.",
+        "â ÐÐ½ÑÐµÑÐ²Ð°Ð» Ð¸Ð·Ð¼ÐµÐ½ÑÐ½.",
         reply_markup=main_reply_kb
     )
 
@@ -1355,7 +1354,7 @@ async def edit_interval(message, state):
 
 
 # --------------------------------------------------
-# ПУБЛИКАЦИЯ И УДАЛЕНИЕ СТАРЫХ СООБЩЕНИЙ
+# ÐÐ£ÐÐÐÐÐÐ¦ÐÐ¯ Ð Ð£ÐÐÐÐÐÐÐ Ð¡Ð¢ÐÐ Ð«Ð¥ Ð¡ÐÐÐÐ©ÐÐÐÐ
 # --------------------------------------------------
 
 async def send_publication(row):
@@ -1391,7 +1390,7 @@ async def notify_owner(owner_id, text):
         await bot.send_message(owner_id, text)
     except Exception:
         log.exception(
-            "Не удалось отправить уведомление владельцу %s",
+            "ÐÐµ ÑÐ´Ð°Ð»Ð¾ÑÑ Ð¾ÑÐ¿ÑÐ°Ð²Ð¸ÑÑ ÑÐ²ÐµÐ´Ð¾Ð¼Ð»ÐµÐ½Ð¸Ðµ Ð²Ð»Ð°Ð´ÐµÐ»ÑÑÑ %s",
             owner_id
         )
 
@@ -1399,6 +1398,13 @@ async def notify_owner(owner_id, text):
 async def try_delete_message(
     chat_id, message_id, owner_id=None, schedule_id=None
 ):
+    """
+    Ð£Ð´Ð°Ð»ÑÐµÑ ÑÑÐ°ÑÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ.
+
+    ÐÑÐ»Ð¸ Telegram Ð¾ÑÐ²ÐµÑÐ°ÐµÑ, ÑÑÐ¾ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ Ð½Ðµ Ð½Ð°Ð¹Ð´ÐµÐ½Ð¾, ÑÑÐ¸ÑÐ°ÐµÐ¼ ÑÑÐ¾
+    ÑÑÐ¿ÐµÑÐ½ÑÐ¼ ÑÐ´Ð°Ð»ÐµÐ½Ð¸ÐµÐ¼: ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ ÑÐ¶Ðµ Ð¾ÑÑÑÑÑÑÐ²ÑÐµÑ Ð² Ð³ÑÑÐ¿Ð¿Ðµ, Ð¿Ð¾ÑÑÐ¾Ð¼Ñ
+    Ð¿Ð¾Ð²ÑÐ¾ÑÑÑÑ ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ðµ Ð¸ Ð±Ð»Ð¾ÐºÐ¸ÑÐ¾Ð²Ð°ÑÑ ÑÐ¾ÑÐ°ÑÐ¸Ñ Ð½Ðµ Ð½ÑÐ¶Ð½Ð¾.
+    """
     if not message_id:
         return True
 
@@ -1409,16 +1415,63 @@ async def try_delete_message(
         )
 
         log.info(
-            "Удалено старое сообщение: chat_id=%s message_id=%s",
+            "Ð£Ð´Ð°Ð»ÐµÐ½Ð¾ ÑÑÐ°ÑÐ¾Ðµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ: chat_id=%s message_id=%s",
             chat_id,
             message_id
         )
-
         return True
 
+    except TelegramBadRequest as exc:
+        error_text = str(exc).lower()
+
+        if (
+            "message to delete not found" in error_text
+            or "message not found" in error_text
+        ):
+            log.warning(
+                "Ð¡ÑÐ°ÑÐ¾Ðµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ ÑÐ¶Ðµ Ð¾ÑÑÑÑÑÑÐ²ÑÐµÑ: "
+                "chat_id=%s message_id=%s. ÐÑÐ¾Ð´Ð¾Ð»Ð¶Ð°ÐµÐ¼ ÑÐ¾ÑÐ°ÑÐ¸Ñ.",
+                chat_id,
+                message_id
+            )
+            return True
+
+        log.error(
+            "Telegram Ð¾ÑÐºÐ»Ð¾Ð½Ð¸Ð» ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ðµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ñ %s Ð² ÑÐ°ÑÐµ %s: %s",
+            message_id,
+            chat_id,
+            exc
+        )
+
+        if owner_id:
+            await notify_owner(
+                owner_id,
+                "â ï¸ ÐÐµ ÑÐ´Ð°Ð»Ð¾ÑÑ ÑÐ´Ð°Ð»Ð¸ÑÑ Ð¿ÑÐµÐ´ÑÐ´ÑÑÐµÐµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸.\n"
+                f"ÐÑÐ¸ÑÐ¸Ð½Ð°: {str(exc)[:800]}"
+            )
+
+        return False
+
     except TelegramAPIError as exc:
+        log.error(
+            "ÐÑÐ¸Ð±ÐºÐ° Telegram Ð¿ÑÐ¸ ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ð¸ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ñ %s Ð² ÑÐ°ÑÐµ %s: %s",
+            message_id,
+            chat_id,
+            exc
+        )
+
+        if owner_id:
+            await notify_owner(
+                owner_id,
+                "â ï¸ ÐÐµ ÑÐ´Ð°Ð»Ð¾ÑÑ ÑÐ´Ð°Ð»Ð¸ÑÑ Ð¿ÑÐµÐ´ÑÐ´ÑÑÐµÐµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸.\n"
+                f"ÐÑÐ¸ÑÐ¸Ð½Ð°: {str(exc)[:800]}"
+            )
+
+        return False
+
+    except Exception as exc:
         log.exception(
-            "Не удалось удалить сообщение %s в чате %s",
+            "ÐÐµÐ¾Ð¶Ð¸Ð´Ð°Ð½Ð½Ð°Ñ Ð¾ÑÐ¸Ð±ÐºÐ° ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ñ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ñ %s Ð² ÑÐ°ÑÐµ %s",
             message_id,
             chat_id
         )
@@ -1426,19 +1479,8 @@ async def try_delete_message(
         if owner_id:
             await notify_owner(
                 owner_id,
-                "⚠️ Не удалось удалить предыдущее сообщение публикации.\n"
-                f"Причина: {str(exc)[:800]}"
-            )
-
-        return False
-
-    except Exception as exc:
-        log.exception("Ошибка удаления сообщения %s", message_id)
-
-        if owner_id:
-            await notify_owner(
-                owner_id,
-                f"⚠️ Ошибка удаления предыдущего сообщения: {str(exc)[:800]}"
+                "â ï¸ ÐÑÐ¸Ð±ÐºÐ° ÑÐ´Ð°Ð»ÐµÐ½Ð¸Ñ Ð¿ÑÐµÐ´ÑÐ´ÑÑÐµÐ³Ð¾ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ñ: "
+                f"{str(exc)[:800]}"
             )
 
         return False
@@ -1454,11 +1496,11 @@ async def publish_one(row, chain):
         or chain["last_message_id"]
     )
 
-    # Отправляем новую публикацию.
+    # ÐÑÐ¿ÑÐ°Ð²Ð»ÑÐµÐ¼ Ð½Ð¾Ð²ÑÑ Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ñ.
     new_message_id = await send_publication(row)
 
     log.info(
-        "Расписание %s: опубликовано новое сообщение %s",
+        "Ð Ð°ÑÐ¿Ð¸ÑÐ°Ð½Ð¸Ðµ %s: Ð¾Ð¿ÑÐ±Ð»Ð¸ÐºÐ¾Ð²Ð°Ð½Ð¾ Ð½Ð¾Ð²Ð¾Ðµ ÑÐ¾Ð¾Ð±ÑÐµÐ½Ð¸Ðµ %s",
         schedule_id,
         new_message_id
     )
@@ -1525,7 +1567,7 @@ async def publish_one(row, chain):
         ))
 
     log.info(
-        "Цепочка чата %s: следующее расписание=%s, через %s мин.",
+        "Ð¦ÐµÐ¿Ð¾ÑÐºÐ° ÑÐ°ÑÐ° %s: ÑÐ»ÐµÐ´ÑÑÑÐµÐµ ÑÐ°ÑÐ¿Ð¸ÑÐ°Ð½Ð¸Ðµ=%s, ÑÐµÑÐµÐ· %s Ð¼Ð¸Ð½.",
         chat_id,
         next_id,
         delay
@@ -1533,7 +1575,7 @@ async def publish_one(row, chain):
 
 
 # --------------------------------------------------
-# ВОССТАНОВЛЕНИЕ ЦЕПОЧЕК ПОСЛЕ ПЕРЕЗАПУСКА
+# ÐÐÐ¡Ð¡Ð¢ÐÐÐÐÐÐÐÐÐ Ð¦ÐÐÐÐ§ÐÐ ÐÐÐ¡ÐÐ ÐÐÐ ÐÐÐÐÐ£Ð¡ÐÐ
 # --------------------------------------------------
 
 async def initialize_chains():
@@ -1706,7 +1748,7 @@ async def scheduler():
 
                 except Exception:
                     log.exception(
-                        "Ошибка публикации расписания %s",
+                        "ÐÑÐ¸Ð±ÐºÐ° Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¸ ÑÐ°ÑÐ¿Ð¸ÑÐ°Ð½Ð¸Ñ %s",
                         row["id"]
                     )
 
@@ -1726,12 +1768,12 @@ async def scheduler():
             raise
 
         except Exception:
-            log.exception("Ошибка основного цикла scheduler")
+            log.exception("ÐÑÐ¸Ð±ÐºÐ° Ð¾ÑÐ½Ð¾Ð²Ð½Ð¾Ð³Ð¾ ÑÐ¸ÐºÐ»Ð° scheduler")
             await asyncio.sleep(5)
 
 
 # --------------------------------------------------
-# HTTP И ЗАПУСК RENDER
+# HTTP Ð ÐÐÐÐ£Ð¡Ð RENDER
 # --------------------------------------------------
 
 async def health(request):
@@ -1743,7 +1785,7 @@ async def health(request):
             "database": "connected"
         })
     except Exception:
-        log.exception("Health check: ошибка базы данных")
+        log.exception("Health check: Ð¾ÑÐ¸Ð±ÐºÐ° Ð±Ð°Ð·Ñ Ð´Ð°Ð½Ð½ÑÑ")
         return web.json_response(
             {"status": "error", "database": "disconnected"},
             status=503
@@ -1788,7 +1830,7 @@ async def wait_or_shutdown(shutdown_event, seconds):
 async def polling_supervisor(shutdown_event):
     while not shutdown_event.is_set():
         try:
-            log.info("Запуск Telegram Polling")
+            log.info("ÐÐ°Ð¿ÑÑÐº Telegram Polling")
 
             await dp.start_polling(
                 bot,
@@ -1798,8 +1840,8 @@ async def polling_supervisor(shutdown_event):
 
             if not shutdown_event.is_set():
                 log.warning(
-                    "Telegram Polling завершился. "
-                    "Повторный запуск через 5 секунд."
+                    "Telegram Polling Ð·Ð°Ð²ÐµÑÑÐ¸Ð»ÑÑ. "
+                    "ÐÐ¾Ð²ÑÐ¾ÑÐ½ÑÐ¹ Ð·Ð°Ð¿ÑÑÐº ÑÐµÑÐµÐ· 5 ÑÐµÐºÑÐ½Ð´."
                 )
 
         except asyncio.CancelledError:
@@ -1807,8 +1849,8 @@ async def polling_supervisor(shutdown_event):
 
         except Exception:
             log.exception(
-                "Ошибка Telegram Polling. "
-                "Повторный запуск через 10 секунд."
+                "ÐÑÐ¸Ð±ÐºÐ° Telegram Polling. "
+                "ÐÐ¾Ð²ÑÐ¾ÑÐ½ÑÐ¹ Ð·Ð°Ð¿ÑÑÐº ÑÐµÑÐµÐ· 10 ÑÐµÐºÑÐ½Ð´."
             )
 
             await wait_or_shutdown(shutdown_event, 10)
@@ -1821,7 +1863,7 @@ async def polling_supervisor(shutdown_event):
 async def scheduler_supervisor(shutdown_event):
     while not shutdown_event.is_set():
         try:
-            log.info("Запуск планировщика публикаций")
+            log.info("ÐÐ°Ð¿ÑÑÐº Ð¿Ð»Ð°Ð½Ð¸ÑÐ¾Ð²ÑÐ¸ÐºÐ° Ð¿ÑÐ±Ð»Ð¸ÐºÐ°ÑÐ¸Ð¹")
             await scheduler()
 
         except asyncio.CancelledError:
@@ -1829,8 +1871,8 @@ async def scheduler_supervisor(shutdown_event):
 
         except Exception:
             log.exception(
-                "Планировщик завершился. "
-                "Повторный запуск через 5 секунд."
+                "ÐÐ»Ð°Ð½Ð¸ÑÐ¾Ð²ÑÐ¸Ðº Ð·Ð°Ð²ÐµÑÑÐ¸Ð»ÑÑ. "
+                "ÐÐ¾Ð²ÑÐ¾ÑÐ½ÑÐ¹ Ð·Ð°Ð¿ÑÑÐº ÑÐµÑÐµÐ· 5 ÑÐµÐºÑÐ½Ð´."
             )
 
         if not shutdown_event.is_set():
@@ -1854,7 +1896,7 @@ async def main():
         )
     except (NotImplementedError, RuntimeError):
         log.warning(
-            "Обработчики системных сигналов недоступны."
+            "ÐÐ±ÑÐ°Ð±Ð¾ÑÑÐ¸ÐºÐ¸ ÑÐ¸ÑÑÐµÐ¼Ð½ÑÑ ÑÐ¸Ð³Ð½Ð°Ð»Ð¾Ð² Ð½ÐµÐ´Ð¾ÑÑÑÐ¿Ð½Ñ."
         )
 
     http_runner = await start_http_server()
@@ -1870,7 +1912,7 @@ async def main():
     )
 
     log.info(
-        "БОТ ЗАПУЩЕН: Supabase, HTTP, Telegram Polling и планировщик."
+        "ÐÐÐ¢ ÐÐÐÐ£Ð©ÐÐ: Supabase, HTTP, Telegram Polling Ð¸ Ð¿Ð»Ð°Ð½Ð¸ÑÐ¾Ð²ÑÐ¸Ðº."
     )
 
     try:
@@ -1878,7 +1920,7 @@ async def main():
 
     finally:
         log.warning(
-            "Получен сигнал остановки. Завершаем задачи."
+            "ÐÐ¾Ð»ÑÑÐµÐ½ ÑÐ¸Ð³Ð½Ð°Ð» Ð¾ÑÑÐ°Ð½Ð¾Ð²ÐºÐ¸. ÐÐ°Ð²ÐµÑÑÐ°ÐµÐ¼ Ð·Ð°Ð´Ð°ÑÐ¸."
         )
 
         polling_task.cancel()
@@ -1893,7 +1935,7 @@ async def main():
         await http_runner.cleanup()
         await bot.session.close()
 
-        log.info("Все задачи корректно остановлены.")
+        log.info("ÐÑÐµ Ð·Ð°Ð´Ð°ÑÐ¸ ÐºÐ¾ÑÑÐµÐºÑÐ½Ð¾ Ð¾ÑÑÐ°Ð½Ð¾Ð²Ð»ÐµÐ½Ñ.")
 
 
 if __name__ == "__main__":
